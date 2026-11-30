@@ -85,9 +85,24 @@ function tgToken_() { return prop_('TELEGRAM_BOT_TOKEN'); }
 function tgChat_() { return prop_('TELEGRAM_CHAT_ID'); }
 function tgSecret_() { return prop_('TELEGRAM_WEBHOOK_SECRET'); }
 
-/** Devuelve el spreadsheet activo (útil para testear módulos por separado) */
+/** Las aplicaciones web y los disparadores se ejecutan sin una hoja activa. */
+var SS_FINANZAS_;
 function getSS_() {
-  return SpreadsheetApp.getActiveSpreadsheet();
+  if (SS_FINANZAS_) return SS_FINANZAS_;
+  const id = prop_('FINANZAS_SPREADSHEET_ID');
+  if (id) return SS_FINANZAS_ = SpreadsheetApp.openById(id);
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (ss) return ss;
+  throw new Error('Abre Apps Script desde tu hoja y ejecuta actualizarConexionHoja antes de volver a implementar.');
+}
+
+/** Ejecutar desde el editor vinculado a la hoja. Conserva el PIN y los demás disparadores. */
+function actualizarConexionHoja() {
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  if (!ss) throw new Error('Abre Apps Script desde Extensiones en tu hoja de finanzas.');
+  PropertiesService.getScriptProperties().setProperty('FINANZAS_SPREADSHEET_ID', ss.getId());
+  SS_FINANZAS_ = ss;
+  quitarTriggerRespaldo_();
 }
 
 /** Devuelve una hoja o lanza un error claro si falta (suele pasar si no corriste crearEstructuraCompleta) */
@@ -2440,16 +2455,16 @@ function enviarHojaComoPDF_(hoja, tituloArchivo) {
  * proyecto (appsscript.json ya la fija en America/Lima).
  */
 
-var FUNCIONES_TRIGGER_ = ['revisarAlertasProgramados', 'revisarAccionesAlertas', 'notificacionDiaria', 'notificacionSemanal', 'notificacionMensual', 'notificacionAnual', 'actualizarTipoCambioReferencial', 'respaldoSemanal'];
+var FUNCIONES_TRIGGER_ = ['revisarAlertasProgramados', 'revisarAccionesAlertas', 'notificacionDiaria', 'notificacionSemanal', 'notificacionMensual', 'notificacionAnual', 'actualizarTipoCambioReferencial'];
 
 function instalarTriggers() {
   eliminarTriggersExistentes_();
+  quitarTriggerRespaldo_();
 
   ScriptApp.newTrigger('notificacionDiaria').timeBased().everyDays(1).atHour(21).create();
   ScriptApp.newTrigger('notificacionSemanal').timeBased().onWeekDay(ScriptApp.WeekDay.SUNDAY).atHour(21).create();
   ScriptApp.newTrigger('notificacionMensual').timeBased().onMonthDay(1).atHour(9).create();
   ScriptApp.newTrigger('notificacionAnual').timeBased().onMonthDay(2).atHour(10).create(); // solo actúa en enero
-  ScriptApp.newTrigger('respaldoSemanal').timeBased().onWeekDay(ScriptApp.WeekDay.SUNDAY).atHour(3).create();
   ScriptApp.newTrigger('actualizarTipoCambioReferencial').timeBased().everyDays(1).atHour(7).create();
   ScriptApp.newTrigger('revisarAlertasProgramados').timeBased().everyMinutes(15).create();
   ScriptApp.newTrigger('revisarAccionesAlertas').timeBased().everyMinutes(30).create();
@@ -2458,7 +2473,6 @@ function instalarTriggers() {
     '✅ Triggers instalados (hora ' + zona_() + '):\n' +
     '• Diario 9pm — recurrentes, recordatorios de tarjeta/intereses y meta diaria\n' +
     '• Domingo 9pm — presupuestos y meta semanal\n' +
-    '• Domingo 3am — copia de seguridad en tu Drive (carpeta Respaldos Finanzas)\n' +
     '• Día 1, 9am — cierre del mes anterior: meta y PDF\n' +
     '• Día 2 de enero, 10am — PDF anual\n' +
     '• Todos los días 7am — tipo de cambio referencial\n' +
@@ -2466,6 +2480,15 @@ function instalarTriggers() {
     '• Cada 30 minutos (horario de mercado) — alertas de acciones que suben o bajan mucho'
   );
 }
+
+function quitarTriggerRespaldo_() {
+  ScriptApp.getProjectTriggers().forEach(function (t) {
+    if (t.getHandlerFunction() === 'respaldoSemanal') ScriptApp.deleteTrigger(t);
+  });
+}
+
+// Permite que un disparador anterior se elimine al ejecutarse después de la actualización.
+function respaldoSemanal() { quitarTriggerRespaldo_(); }
 
 function eliminarTriggersExistentes_() {
   ScriptApp.getProjectTriggers().forEach(function (t) {
@@ -2548,7 +2571,7 @@ var API_SOLO_LECTURA_RAPIDA_ = ['dashboard', 'categoria', 'tarjetas', 'tarjeta',
 var API_ESCRITURA_ = ['registrar', 'editarMovimiento', 'eliminarMovimiento', 'traspaso', 'cambioDivisa', 'pagarTarjeta', 'crearCuenta', 'editarCuenta',
   'eliminarCuenta', 'ajustarSaldo', 'editarProgramado', 'cancelarProgramado', 'eliminarProgramado', 'realizarProgramado', 'guardarMeta', 'eliminarMeta',
   'guardarPresupuesto', 'eliminarPresupuesto', 'guardarRecurrente', 'eliminarRecurrente', 'guardarRegla', 'eliminarRegla', 'guardarAjustes',
-  'operacionInversion', 'eliminarOperacion', 'crearPrestamo', 'guardarProyecto', 'eliminarProyecto', 'asignarProyecto', 'guardarFondo', 'respaldoAhora', 'enviarExportacion', 'compraParaOtro', 'cobrarPersona', 'editarPrestamo', 'cerrarPrestamo', 'renombrarPersona', 'cobrarInteres', 'devolverCapital', 'crearDeuda', 'pagarCuota',
+  'operacionInversion', 'eliminarOperacion', 'crearPrestamo', 'guardarProyecto', 'eliminarProyecto', 'asignarProyecto', 'guardarFondo', 'enviarExportacion', 'compraParaOtro', 'cobrarPersona', 'editarPrestamo', 'cerrarPrestamo', 'renombrarPersona', 'cobrarInteres', 'devolverCapital', 'crearDeuda', 'pagarCuota',
   'configurarTarjeta','guardarTarjeta','eliminarTarjeta','repararTelegram', 'guardarObjetivos', 'guardarCategoria', 'guardarNaturaleza', 'guardarMetaAhorro', 'eliminarMetaAhorro', 'moverMetaAhorro', 'eliminarCategoria', 'guardarSubcategoria', 'eliminarSubcategoria', 'guardarWatchlist', 'registrarDividido', 'registrarDivision', 'eliminarDivision', 'importarDesdeLocal', 'convertirParaOtro'];
 var API_ADMIN_ = ['enviarReporte', 'estadoSistema', 'importarDesdeLocal', 'guardarClaveIA', 'guardarTelegram'];
 
@@ -2572,7 +2595,24 @@ function apiLlamar(nombre, args, token) {
     if (typeof fn !== 'function') throw new Error('Operación desconocida: ' + nombre);
     if (API_ESCRITURA_.indexOf(nombre) !== -1 && u.rol === 'Lector') throw new Error('Tu acceso es de solo lectura.');
     if (API_ADMIN_.indexOf(nombre) !== -1 && u.rol !== 'Admin') throw new Error('Solo un administrador puede hacer esto.');
-    if (API_ESCRITURA_.indexOf(nombre) !== -1 && esDuplicado_(args.token)) return { ok: true, data: null, duplicado: true };
+    if (API_ESCRITURA_.indexOf(nombre) !== -1) {
+      return conLock_(function () {
+        const cache = CacheService.getScriptCache();
+        const clave = args.token ? 'op_' + args.token : '';
+        const anterior = clave ? cache.get(clave) : null;
+        if (anterior) return { ok: true, data: anterior === '1' ? null : JSON.parse(anterior).data, duplicado: true };
+        if (args.versionSync && args.versionSync !== api_versionHoja()) {
+          throw new Error('La hoja cambió desde la última sincronización.');
+        }
+        const resultado = fn(args, u);
+        SpreadsheetApp.flush();
+        const json = JSON.stringify(resultado === undefined ? null : resultado);
+        if (clave && json.length < 20000) {
+          try { cache.put(clave, '{"data":' + json + '}', 600); } catch (e) { /* la operación ya se guardó */ }
+        }
+        return { ok: true, data: JSON.parse(json) };
+      });
+    }
 
     let r;
     if (API_SOLO_LECTURA_RAPIDA_.indexOf(nombre) !== -1) {
@@ -2581,23 +2621,12 @@ function apiLlamar(nombre, args, token) {
     } else r = fn(args, u);
     return { ok: true, data: JSON.parse(JSON.stringify(r === undefined ? null : r)) };
   } catch (e) {
-    try { if (args && args.token) CacheService.getScriptCache().remove('op_' + args.token); } catch (x) { /* ignorar */ }
     registrarLogSeguro_('ERROR api ' + nombre, e.message);
     return { __error: e.message };
   }
 }
 
 function registrarLogSeguro_(a, d) { try { registrarLog_(a, d); } catch (e) { /* ignorar */ } }
-
-/** Evita registrar dos veces lo mismo si tocas "Guardar" dos veces o el celular reintenta la llamada */
-function esDuplicado_(token) {
-  if (!token) return false;
-  const cache = CacheService.getScriptCache();
-  const clave = 'op_' + token;
-  if (cache.get(clave)) return true;
-  cache.put(clave, '1', 600);
-  return false;
-}
 
 // ---------------------------------------------------------------
 // LECTURA: dashboard
@@ -6507,51 +6536,7 @@ function api_guardarFondo(a) {
 }
 
 
-/* ==== 26_Respaldo.gs ==== */
-/**
- * ============================================================
- * COPIA DE SEGURIDAD SEMANAL + RESUMEN SEMANAL
- * ============================================================
- * Cada domingo (y cuando tú lo pidas) se guarda una copia completa de tu hoja de cálculo en la carpeta
- * "Respaldos Finanzas" de tu Google Drive. Se conservan las últimas 8 copias.
- */
-
-var CARPETA_RESPALDOS_ = 'Respaldos Finanzas';
-var MAX_RESPALDOS_ = 8;
-
-function carpetaRespaldos_() {
-  const it = DriveApp.getFoldersByName(CARPETA_RESPALDOS_);
-  return it.hasNext() ? it.next() : DriveApp.createFolder(CARPETA_RESPALDOS_);
-}
-
-function listarRespaldos_() {
-  const out = [];
-  const it = carpetaRespaldos_().getFiles();
-  while (it.hasNext()) { const f = it.next(); out.push({ id: f.getId(), nombre: f.getName(), fecha: fechaHoraISO_(f.getDateCreated()), url: f.getUrl() }); }
-  return out.sort(function (a, b) { return a.fecha < b.fecha ? 1 : -1; });
-}
-
-function hacerRespaldo_() {
-  const nombre = 'Finanzas respaldo ' + Utilities.formatDate(new Date(), zona_(), 'yyyy-MM-dd HHmm');
-  const copia = DriveApp.getFileById(getSS_().getId()).makeCopy(nombre, carpetaRespaldos_());
-  const todas = listarRespaldos_();
-  todas.slice(MAX_RESPALDOS_).forEach(function (f) { try { DriveApp.getFileById(f.id).setTrashed(true); } catch (e) { /* ya no existe */ } });
-  registrarLog_('Respaldo', 'Copia creada: ' + nombre);
-  return { id: copia.getId(), nombre: nombre, url: copia.getUrl() };
-}
-
-/** Trigger semanal: domingo 3am */
-function respaldoSemanal() {
-  ejecutarSeguro_('respaldoSemanal', function () { hacerRespaldo_(); });
-}
-
-function api_respaldos() { return listarRespaldos_(); }
-function api_respaldoAhora() { return hacerRespaldo_(); }
-
-// ---------------------------------------------------------------
-// RESUMEN SEMANAL (Telegram, domingo 9pm junto a presupuestos)
-// ---------------------------------------------------------------
-
+/* ==== Resumen semanal (Telegram) ==== */
 function resumenSemanalTexto_() {
   const tasa = obtenerUltimaTasaReferencial_();
   const movs = leerMovimientos_();
@@ -7536,22 +7521,14 @@ function api_perfil(a) {
 }
 
 /* ==== 28_ExportarLocal.gs ==== */
-/**
- * ============================================================
- * PASAR A LA APP LOCAL
- * ============================================================
- * Genera un archivo con todos tus datos en el formato de copia de seguridad de la app local (la que corre en el teléfono).
- * Se descarga desde Más > Pasar a la app local, y se carga en la app local con "Ya tengo una copia de seguridad".
- */
-
-const HOJAS_LOCAL_RESPALDO_ = ['Cuentas', 'Movimientos', 'CambiosDivisa', 'TarjetaCredito', 'Tarjetas', 'PrestamosOtorgados', 'Deudas', 'CronogramaCuotas', 'Metas', 'MetasAhorro',
+const HOJAS_SINCRONIZADAS_ = ['Cuentas', 'Movimientos', 'CambiosDivisa', 'TarjetaCredito', 'Tarjetas', 'PrestamosOtorgados', 'Deudas', 'CronogramaCuotas', 'Metas', 'MetasAhorro',
   'Presupuestos', 'Recurrentes', 'ReglasCategorizacion', 'TipoCambioReferencial', 'AjustesSaldo', 'Programados', 'Ajustes', 'Inversiones', 'Cotizaciones', 'Categorias', 'Proyectos', 'Personas'];
 
-function api_exportarParaLocal() {
+function leerInstantaneaHoja_() {
   const ss = getSS_();
   const hojas = [];
   let id = 1;
-  HOJAS_LOCAL_RESPALDO_.forEach(function (nombre) {
+  HOJAS_SINCRONIZADAS_.forEach(function (nombre) {
     const h = ss.getSheetByName(nombre);
     if (!h || h.getLastRow() < 1) return;
     const filas = h.getRange(1, 1, h.getLastRow(), h.getLastColumn()).getValues().map(function (f) {
@@ -7562,8 +7539,16 @@ function api_exportarParaLocal() {
     });
     hojas.push({ name: nombre, id: id++, d: filas });
   });
-  const fecha = Utilities.formatDate(new Date(), zona_(), 'yyyy-MM-dd');
-  return { nombre: 'Finanzas_copia_' + fecha + '.json', json: JSON.stringify({ v: 1, nextId: id, props: {}, sheets: hojas }), hojas: hojas.length };
+  const json = JSON.stringify({ v: 1, nextId: id, props: {}, sheets: hojas });
+  const version = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, json).map(function (b) {
+    return ('0' + (b & 255).toString(16)).slice(-2);
+  }).join('');
+  return { json: json, version: version };
+}
+
+function api_exportarParaLocal(a) {
+  const datos = conLock_(leerInstantaneaHoja_);
+  return a && a.version === datos.version ? { igual: true, version: datos.version } : datos;
 }
 
 /* ==== 29_ApiLocal.gs ==== */
@@ -7592,25 +7577,8 @@ function apiHttp_(e) {
   }
 }
 
-/**
- * "Huella" barata de la hoja: cambia cuando alguien (tú, Telegram, un disparador) modifica algo.
- * La app la consulta cada rato y solo descarga los datos completos cuando cambió.
- */
-function api_versionHoja() {
-  const ss = getSS_();
-  let t = 0;
-  try { t = DriveApp.getFileById(ss.getId()).getLastUpdated().getTime(); } catch (e) { /* sin permiso de Drive */ }
-  // filas de todas las pestañas de datos + los saldos de las cuentas: cualquier cambio (app, Telegram, correo o a mano) cambia la huella
-  const partes = [t];
-  HOJAS_LOCAL_RESPALDO_.forEach(function (n) { const h = ss.getSheetByName(n); partes.push(h ? h.getLastRow() + 'x' + h.getLastColumn() : 0); });
-  ['Cuentas', 'TarjetaCredito', 'PrestamosOtorgados', 'Programados'].forEach(function (n) {
-    const h = ss.getSheetByName(n);
-    if (h && h.getLastRow() > 1) partes.push(JSON.stringify(h.getRange(Math.max(2, h.getLastRow() - 60), 1, Math.min(h.getLastRow() - 1, 61), h.getLastColumn()).getValues()));
-  });
-  const m = ss.getSheetByName('Movimientos');
-  if (m && m.getLastRow() > 1) partes.push(JSON.stringify(m.getRange(Math.max(2, m.getLastRow() - 30), 1, Math.min(m.getLastRow() - 1, 31), m.getLastColumn()).getValues()));
-  return Utilities.computeDigest(Utilities.DigestAlgorithm.MD5, partes.join('|')).map(function (b) { return ('0' + (b & 255).toString(16)).slice(-2); }).join('');
-}
+/** Incluye ediciones de cualquier fila, aunque no cambie el tamaño de la hoja. */
+function api_versionHoja() { return api_exportarParaLocal().version; }
 
 /* ==== 32_InstalarCliente.gs ==== */
 /**
@@ -7634,10 +7602,13 @@ function instalarTodo() {
     throw new Error('Copia el código desde la app (Más > Conectar con mi hoja > Copiar código): ahí ya viene tu clave de conexión.');
   }
   const P = PropertiesService.getScriptProperties();
+  actualizarConexionHoja();
+  const existente = HOJAS_SINCRONIZADAS_.some(function (nombre) { return !!getSS_().getSheetByName(nombre); });
   crearEstructuraCompleta();
   P.setProperty('DASHBOARD_PIN', CLAVE_APP_);
   if (!P.getProperty('SESSION_SECRET')) P.setProperty('SESSION_SECRET', Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, ''));
   try { actualizarTipoCambioReferencial(); } catch (e) { /* sin red: se actualiza luego */ }
+  if (!existente) P.setProperty('PERMITIR_IMPORTACION_LOCAL', api_versionHoja());
   try { instalarTriggers(); } catch (e) { /* opcional */ }
   registrarLog_('Instalación', 'Hoja preparada desde la app');
   avisar_('✅ Tu hoja está lista. Ahora: Implementar > Nueva implementación > Aplicación web (acceso: Cualquier persona) y copia la URL que termina en /exec.');
@@ -7647,17 +7618,24 @@ function instalarTodo() {
 function api_estadoHoja() {
   const mov = getSS_().getSheetByName('Movimientos');
   const cu = getSS_().getSheetByName('Cuentas');
-  return { movimientos: mov ? Math.max(mov.getLastRow() - 1, 0) : 0, cuentas: cu ? Math.max(cu.getLastRow() - 1, 0) : 0 };
+  const version = api_versionHoja();
+  return {
+    movimientos: mov ? Math.max(mov.getLastRow() - 1, 0) : 0,
+    cuentas: cu ? Math.max(cu.getLastRow() - 1, 0) : 0,
+    permiteImportar: prop_('PERMITIR_IMPORTACION_LOCAL') === version && (!mov || mov.getLastRow() <= 1),
+    version: version
+  };
 }
 
 /**
- * Sube a la hoja una copia de los datos del celular (formato de la copia de seguridad local).
- * Solo si la hoja no tiene movimientos, salvo que se pida forzar. Reemplaza el contenido de las pestañas de datos.
+ * Transfiere los datos de una app local a una hoja recién instalada.
  */
 function api_importarDesdeLocal(a) {
   return conLock_(function () {
     const est = api_estadoHoja();
-    if (est.movimientos > 0 && !a.forzar) throw new Error('Tu hoja ya tiene movimientos: no se reemplazó nada.');
+    if (!est.permiteImportar || !a.version || a.version !== est.version) {
+      throw new Error('Tu hoja ya tiene datos o cambió durante la conexión. Revisa su contenido antes de continuar.');
+    }
     let o;
     try { o = JSON.parse(a.json); } catch (e) { throw new Error('Los datos del celular no son válidos.'); }
     if (!o || !Array.isArray(o.sheets)) throw new Error('Los datos del celular no son válidos.');
@@ -7665,7 +7643,7 @@ function api_importarDesdeLocal(a) {
     const revivir = function (c) { return c && typeof c === 'object' && c.$d !== undefined ? new Date(c.$d) : c; };
     let n = 0;
     o.sheets.forEach(function (s) {
-      if (HOJAS_LOCAL_RESPALDO_.indexOf(s.name) === -1 || !Array.isArray(s.d) || !s.d.length) return;
+      if (HOJAS_SINCRONIZADAS_.indexOf(s.name) === -1 || !Array.isArray(s.d) || !s.d.length) return;
       let h = ss.getSheetByName(s.name);
       if (!h) h = ss.insertSheet(s.name);
       const filas = s.d.map(function (f) { return f.map(revivir); });
@@ -7678,6 +7656,7 @@ function api_importarDesdeLocal(a) {
       n++;
     });
     SpreadsheetApp.flush();
+    PropertiesService.getScriptProperties().deleteProperty('PERMITIR_IMPORTACION_LOCAL');
     registrarLog_('ImportarLocal', n + ' pestañas subidas desde la app');
     return { hojas: n };
   });

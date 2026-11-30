@@ -18,7 +18,7 @@
 <script src="jspdf.umd.min.js"></script>
 <script src="jspdf.plugin.autotable.min.js"></script>
 <script>(function(){
-window.LOCAL_MODE=true;window.APP_VER='20261112-1900';
+window.LOCAL_MODE=true;window.APP_VER='20261130-1';
 let w=null,n=0;const pend={};
 try{
   w=new Worker('worker.js?v='+window.APP_VER);
@@ -530,8 +530,50 @@ function vInicio(){
     const a=it.a;return '<button class="acc" data-cu="'+esc(a.id)+'"><small><i class="dot" style="background:'+esc(a.color||'var(--ac)')+'"></i>'+esc(a.banco)+'</small><b class="'+(a.saldo<0?'neg':'')+'">'+fm(a.saldo,a.moneda)+'</b><small>'+a.moneda+' · '+esc(a.tipo)+'</small></button>'}).join('')
     +'<button class="acc add" id="btnNuevaCuenta">'+ic('plus')+'</button></div>';
   h+='<div class="qa">'+[['gasto','minus','Gasto'],['ingreso','plus','Ingreso'],['traspaso','arrow-right-left','Traspaso'],['cambio','banknote','Cambio'],['programar','calendar-clock','Programar']].map(q=>'<button data-q="'+q[0]+'"><span class="c">'+ic(q[1])+'</span>'+q[2]+'</button>').join('')+'</div>';
-  h+=hTarjetas()+hProximos()+hPlan()+hMetas()+hFondo()+hResumen()+hInsights()+hPerfilCard()+hRecientes();
+  h+=hPromedios()+hTarjetas()+hProximos()+hPlan()+hMetas()+hFondo()+hResumen()+hInsights()+hPerfilCard()+hRecientes();
   return h;
+}
+function indicadoresIngresos(d,horas){
+  const hoy=pd(d.hoy), mensual=d.resumen.Mensual, anual=d.resumen.Anual;
+  const anio=hoy.getFullYear(), diasMes=hoy.getDate();
+  const inicio=Date.UTC(anio,0,1), fecha=Date.UTC(anio,hoy.getMonth(),diasMes);
+  const diasAnio=(Date.UTC(anio+1,0,1)-inicio)/86400000;
+  const diasTranscurridos=(fecha-inicio)/86400000+1;
+  const ingresoAnterior=Number(anual.prev?.ingresos)||0;
+  const ingresoAnual=ingresoAnterior>0?ingresoAnterior:anual.ingresos*diasAnio/diasTranscurridos;
+  return {
+    ingresosDia:mensual.ingresos/diasMes,
+    gastosDia:mensual.egresos/diasMes,
+    tarifa:ingresoAnual>0?ingresoAnual/horas:null,
+    base:ingresoAnterior>0?'Ingresos de '+(anio-1):'Proyección anual a partir de '+anio
+  }
+}
+function horasTarifa(){
+  const horas=Number(localStorage.getItem('fin_horasTarifa'));
+  return Number.isInteger(horas)&&horas>=1&&horas<=8784?horas:4000
+}
+function hPromedios(){
+  const d=S.d,c=S.cur;
+  if(!pd(d.hoy)||!d.resumen?.Mensual||!d.resumen?.Anual)return '';
+  const horas=horasTarifa(),m=indicadoresIngresos(d,horas);
+  const monto=n=>fm(conv(n,c),c);
+  return '<div class="card"><h3>Promedios de este mes</h3>'
+    +'<div class="kpis"><div class="kpi"><small>Ingreso diario</small><b class="pos">'+monto(m.ingresosDia)+'</b></div>'
+    +'<div class="kpi"><small>Gasto diario</small><b class="neg">'+monto(m.gastosDia)+'</b></div></div>'
+    +'<div class="row2"><div class="mid"><b>Referencia para cobrar por hora</b><small>'
+    +(m.tarifa===null?'Registra ingresos para calcularla':esc(m.base)+' · '+fn(horas,0)+' h/año')
+    +'</small></div><b>'+(m.tarifa===null?'—':monto(m.tarifa)+'/h')+'</b>'
+    +'<button class="chip" id="btnHorasTarifa">Ajustar</button></div></div>';
+}
+function sHorasTarifa(){
+  abrirSheet('Referencia por hora','<div class="note">Dividimos tus ingresos anuales registrados (o la proyección del año en curso) entre las horas elegidas. Estima cuántas horas puedes facturar para comparar cuánto te conviene cobrar.</div>'
+    +'<label for="horasTarifa">Horas al año</label><input id="horasTarifa" type="number" min="1" max="8784" step="1" inputmode="numeric" value="'+horasTarifa()+'">'
+    +'<button class="btn" id="guardarHorasTarifa">Guardar</button>');
+  bind('guardarHorasTarifa',()=>{
+    const horas=Number(val('horasTarifa'));
+    if(!Number.isInteger(horas)||horas<1||horas>8784){toast('Ingresa un número entero entre 1 y 8784.',true);return}
+    sv('fin_horasTarifa',String(horas));cerrarSheet();render()
+  })
 }
 function iconoCuenta(t){return {Efectivo:'banknote',Banco:'landmark',Ahorros:'piggy-bank',Inversion:'trending-up','Billetera Digital':'smartphone'}[t]||'wallet'}
 function tjBar(x){const u=x.utilizacion,cl=u>=70?'bad':u>=30?'warn':'ok';return x.linea>0?'<div class="bar"><i class="'+cl+'" style="width:'+Math.min(100,u)+'%"></i></div>':''}
@@ -679,7 +721,7 @@ function postInicio(){
   bind('btnRef',async e=>{const b=e.currentTarget;b.querySelector('svg')&&b.querySelector('svg').classList.add('spin');await cargar(false)});
   bind('btnTema',cambiarTema);bind('btnOjo',toggleOculto);bind('btnChat',()=>sAsesor());
   bind('btnCur',()=>{S.cur=MONEDAS[(MONEDAS.indexOf(S.cur)+1)%3];sv('fin_cur',S.cur);render()});
-  bind('btnNuevaCuenta',()=>formCuenta());
+  bind('btnNuevaCuenta',()=>formCuenta());bind('btnHorasTarifa',sHorasTarifa);
   bind('btnProg',e=>{e.stopPropagation();formMov('programar')});bind('btnPagos',e=>{e.stopPropagation();sPagos('proximos')});
   bind('btnPlan',()=>sPlan());bind('btnMetas',()=>sMetas());bind('btnFondo',formFondo);
   bind('btnIAref',()=>cargarIA(true));
@@ -1111,21 +1153,6 @@ async function sAsignar(modo){
     hacer(e.currentTarget,()=>api('asignarProyecto',{token:tok(),ids,proyecto:p}),'Asignados ✓').then(()=>sAsignar(modo)).catch(()=>{})});
 }
 
-/* ================= copias de seguridad y exportación ================= */
-async function sRespaldos(){
-  const b=abrirSheet('Copias de seguridad','<div class="sk"></div>');
-  let l=[];try{l=await api('respaldos',{})}catch(e){if(e.message!=='auth'){b.innerHTML='<div class="empty">'+esc(e.message)+'</div>';return}}
-  b.innerHTML='<div class="note">Cada domingo se guarda una copia en tu Drive («Respaldos Finanzas»). Se conservan las últimas 8.</div><button class="btn" id="rsN" style="margin-top:0">Hacer una copia ahora</button>'
-   +'<div class="bn" style="margin:14px 0 4px">Copias guardadas</div>'+(l.length?l.map(x=>'<div class="row2"><div class="ico">'+ic('database-backup')+'</div><div class="mid"><b>'+esc(x.nombre)+'</b><small>'+fd(x.fecha,true)+'</small></div></div>').join(''):'<div class="empty">Aún no hay copias.</div>');
-  icons();
-  bind('rsN',e=>hacer(e.currentTarget,()=>api('respaldoAhora',{token:tok()}),'Copia creada ✓',false).then(()=>sRespaldos()).catch(()=>{}));
-}
-function sMigrar(){
-  abrirSheet('Pasar a la app local','<div class="note">Descarga un archivo con todos tus datos. Luego, en la app local, elige «Ya tengo una copia de seguridad» y súbelo. Después usa cada app por separado: los cambios no se sincronizan entre ellas.</div><button class="btn" id="mgB" style="margin-top:0">Descargar mis datos</button>');
-  bind('mgB',e=>hacer(e.currentTarget,()=>api('exportarParaLocal',{}),null,false).then(r=>{
-    try{const u=URL.createObjectURL(new Blob([r.json],{type:'application/json'}));const a=document.createElement('a');a.href=u;a.download=r.nombre;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),2000);toast('Archivo listo ✓')}catch(x){toast('Tu navegador bloqueó la descarga.',true)}
-    e.target.disabled=false}).catch(()=>{}));
-}
 function sExportar(){
   const y=(pd(S.d.hoy)||new Date()).getFullYear();
   abrirSheet('Exportar movimientos','<div class="note">CSV con tus movimientos del periodo.</div><div class="two"><div><label style="margin-top:0">Desde</label><input id="exD" type="date" value="'+y+'-01-01"></div><div><label style="margin-top:0">Hasta</label><input id="exH" type="date" value="'+hoyISO()+'"></div></div><button class="btn" id="exB">Descargar archivo</button>');
@@ -1586,12 +1613,12 @@ function vMas(){
   h+='<div class="card menu"><h3>Analista IA</h3>'+it('asesor','message-circle','Analista financiero','Pregúntale lo que quieras sobre tu dinero: calcula con tus datos reales')+it('perfil','user-round-search','Mi perfil financiero','Tus hábitos, fortalezas y qué mejorar')+'</div>';
   h+='<div class="card menu"><h3>Planificación</h3>'+it('plan','pie-chart','Plan del mes','Reparto, presupuestos y lo que te queda')+it('metas','target','Metas','Ingresos y ahorro')+it('pagos','calendar-clock','Pagos','Programados, recurrentes y puntualidad')+'</div>';
   h+='<div class="card menu"><h3>Orden</h3>'+it('categorias','tags','Categorías','Subcategorías y tipo de ingreso')+it('reglas','wand-sparkles','Reglas automáticas','Clasifican tus gastos por palabra clave')+it('ajustes','sliders-horizontal','Predeterminados','Medio de pago y cuenta')+'</div>';
-  h+='<div class="card menu"><h3>Sistema</h3>'+it('copia','database-backup','Copia de seguridad','Guarda o restaura tus datos')+it('exportar','file-spreadsheet','Exportar movimientos','Archivo CSV')+it('ia','sparkles','Inteligencia artificial','Tu clave gratuita de Gemini para el analista')+it('pdf','file-text','Reportes en PDF','Mensual o anual, para guardar o compartir')+it('avisos','bell','Avisos','Calendario y recordatorios')+it('hoja','table','Conectar con mi hoja','Sincroniza con tu Google Sheets y Telegram')+it('pin','lock','Cambiar PIN','')+it('tema','sun-moon','Tema','Claro u oscuro')+'</div>';
+  h+='<div class="card menu"><h3>Sistema</h3>'+it('exportar','file-spreadsheet','Exportar movimientos','Archivo CSV')+it('ia','sparkles','Inteligencia artificial','Tu clave gratuita de Gemini para el analista')+it('pdf','file-text','Reportes en PDF','Mensual o anual, para guardar o compartir')+it('avisos','bell','Avisos','Calendario y recordatorios')+it('hoja','table',hOn()?'Mi hoja':'Conectar con mi hoja','Sincroniza con tu Google Sheets y Telegram')+it('pin','lock','Cambiar PIN','')+it('tema','sun-moon','Tema','Claro u oscuro')+'</div>';
   return h;
 }
 function postMas(){document.querySelectorAll('[data-m]').forEach(b=>b.onclick=()=>abrirMas(b.dataset.m))}
 function abrirMas(k){
-  const f={migrar:sMigrar,exportar:sExportar,copia:sCopiaLocal,pdf:sReportePDF,avisos:sAvisos,hoja:sHoja,ia:()=>sClaveIA(),pin:sCambiarPin,pagos:()=>sPagos(),plan:()=>sPlan(),metas:()=>sMetas(),presupuestos:()=>crudPresupuestos(),categorias:sCategorias,reglas:()=>crudReglas(),asesor:()=>sAsesor(),perfil:()=>sPerfil(),objetivos:formObjetivos,ajustes:sAjustes,reporte:sReporte,estado:sEstado,tema:cambiarTema}[k];
+  const f={exportar:sExportar,pdf:sReportePDF,avisos:sAvisos,hoja:sHoja,ia:()=>sClaveIA(),pin:sCambiarPin,pagos:()=>sPagos(),plan:()=>sPlan(),metas:()=>sMetas(),presupuestos:()=>crudPresupuestos(),categorias:sCategorias,reglas:()=>crudReglas(),asesor:()=>sAsesor(),perfil:()=>sPerfil(),objetivos:formObjetivos,ajustes:sAjustes,reporte:sReporte,estado:sEstado,tema:cambiarTema}[k];
   if(f)f();
 }
 
@@ -1920,17 +1947,14 @@ async function sEstado(){
 
 
 /* ================= VERSIÓN LOCAL ================= */
-function fechaCopia(){try{const t=localStorage.getItem('ultCopia');return t?new Date(Number(t)):null}catch(e){return null}}
-function diasDesdeCopia(){const f=fechaCopia();return f?Math.floor((Date.now()-f.getTime())/864e5):null}
 function mostrarLogin(info){
   $('#tabs').classList.add('hide');cerrarSheet();
   LOCALAPI('estado',{}).then(e=>{
     if(!e.tienePin){
-      $('#app').innerHTML='<div class="login"><div class="lg">'+LOGO+'</div><h1>Finanzas</h1><p>Crea un PIN para proteger tu app. Tus datos se guardan solo en este teléfono.</p><input id="pin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" placeholder="PIN (4 a 8 números)"><input id="pin2" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" placeholder="Repite el PIN" style="margin-top:10px"><button class="btn" style="max-width:300px" id="pinOk">Empezar</button><button class="btn sec" style="max-width:300px" id="lcRest">Ya tengo una copia de seguridad</button>'+'</div>';
+      $('#app').innerHTML='<div class="login"><div class="lg">'+LOGO+'</div><h1>Finanzas</h1><p>Crea un PIN para proteger tu app. Tus datos se guardan solo en este teléfono.</p><input id="pin" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" placeholder="PIN (4 a 8 números)"><input id="pin2" type="password" inputmode="numeric" maxlength="8" autocomplete="new-password" placeholder="Repite el PIN" style="margin-top:10px"><button class="btn" style="max-width:300px" id="pinOk">Empezar</button>'+'</div>';
       icons();
       const go=async()=>{const b=$('#pinOk');if(val('pin')!==val('pin2')){toast('Los PIN no coinciden.',true);return}b.disabled=true;try{await LOCALAPI('crearPin',{pin:val('pin')});const r=await api('login',{pin:val('pin')});TOKEN=r.token;iniciar()}catch(x){toast(x.message,true);b.disabled=false}};
       $('#pinOk').onclick=go;$('#pin2').onkeydown=x=>{if(x.key==='Enter')go()};
-      $('#lcRest').onclick=()=>pedirRestaurar(true);
     }else{
       $('#app').innerHTML='<div class="login"><div class="lg">'+LOGO+'</div><h1>Finanzas</h1><p>Ingresa tu PIN para entrar.</p><input id="pin" type="password" inputmode="numeric" autocomplete="current-password" placeholder="PIN"><button class="btn" style="max-width:300px" id="pinOk">Entrar</button><button class="btn sec" style="max-width:300px" id="lcOlv">Olvidé mi PIN</button></div>';
       icons();
@@ -1941,38 +1965,8 @@ function mostrarLogin(info){
   }).catch(x=>{$('#app').innerHTML='<div class="wrap"><div class="card empty"><b>No se pudo abrir</b>'+esc(x.message)+'</div></div>'});
 }
 function sOlvide(){
-  abrirSheet('Olvidé mi PIN','<div class="note warn">Por seguridad el PIN no se puede recuperar. Tienes dos caminos:</div><button class="btn" id="ovR" style="margin-top:0">Restaurar una copia de seguridad</button><div class="bn">Cargas tu último archivo de copia y creas un PIN nuevo. Recuperas todo hasta ese día.</div>'+'<button class="btn sec" id="ovB" style="margin-top:18px">Borrar todo y empezar de cero</button><div class="bn">Se elimina todo lo guardado en este teléfono.</div>');
-  bind('ovR',()=>pedirRestaurar(true));
-  bind('ovB',()=>{if(confirm('Se borrarán TODOS tus datos de este teléfono. ¿Seguro?')&&confirm('Última confirmación: no se puede deshacer.'))LOCALAPI('borrarTodo',{}).then(()=>location.reload())});
-}
-function pedirRestaurar(sinPin){
-  const inp=document.createElement('input');inp.type='file';inp.accept='.json,application/json';
-  inp.onchange=async()=>{
-    const f=inp.files[0];if(!f)return;
-    let pin='';
-    if(sinPin){pin=prompt('Crea un PIN nuevo para esta app (4 a 8 números):')||'';if(!pin)return}
-    else if(!confirm('Se reemplazará TODO lo que hay ahora en la app por el contenido de la copia. ¿Continuar?'))return;
-    try{const txt=await f.text();await LOCALAPI('importar',{json:txt,pin});TOKEN='';alert('Copia restaurada ✓');location.reload()}catch(x){toast(x.message,true)}
-  };
-  inp.click();
-}
-async function hacerCopia(){
-  const txt=await LOCALAPI('exportar',{});
-  const d=new Date(),nombre='Finanzas_copia_'+d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0')+'.json';
-  const file=new File([txt],nombre,{type:'application/json'});
-  let hecho=false;
-  try{if(navigator.canShare&&navigator.canShare({files:[file]})){await navigator.share({files:[file],title:'Copia de seguridad de Finanzas'});hecho=true}}catch(e){if(e&&e.name==='AbortError')return}
-  if(!hecho){const u=URL.createObjectURL(file);const a=document.createElement('a');a.href=u;a.download=nombre;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),3000)}
-  try{localStorage.setItem('ultCopia',String(Date.now()))}catch(e){}
-  toast('Copia lista ✓')
-}
-function sCopiaLocal(){
-  const f=fechaCopia(),d=diasDesdeCopia();
-  abrirSheet('Copia de seguridad','<div class="note">Tus datos viven solo en este teléfono. Si lo pierdes, lo cambias o borras los datos del navegador, se pierden. Guarda una copia de vez en cuando (en WhatsApp, Drive o tu correo).</div>'
-   +'<div class="row2"><div class="mid"><b>Última copia</b><small>'+(f?'hace '+d+' día'+(d===1?'':'s')+' · '+f.toLocaleDateString('es-PE'):'Aún no has hecho ninguna')+'</small></div></div>'
-   +'<button class="btn" id="cpH">Guardar copia ahora</button><button class="btn sec" id="cpR">Restaurar desde un archivo</button><div class="bn">La copia no incluye tu PIN ni tu clave de IA.</div>');
-  bind('cpH',e=>{e.currentTarget.disabled=true;hacerCopia().then(()=>sCopiaLocal()).catch(x=>{toast(x.message,true);e.currentTarget.disabled=false})});
-  bind('cpR',()=>pedirRestaurar(false));
+  abrirSheet('Olvidé mi PIN','<div class="note warn">Si olvidaste el PIN, puedes reiniciar la app en este dispositivo.</div>'+'<button class="btn sec" id="ovB" style="margin-top:18px">Borrar todo y empezar de cero</button><div class="bn">Se elimina todo lo guardado en este teléfono.</div>');
+  bind('ovB',()=>{if(confirm('Se borrarán TODOS tus datos de este teléfono. ¿Seguro?')&&confirm('Última confirmación: no se puede deshacer.'))LOCALAPI('borrarTodo',{}).then(()=>location.reload()).catch(x=>toast(x.message,true))});
 }
 function sCambiarPin(){
   abrirSheet('Cambiar PIN','<label style="margin-top:0">PIN actual</label><input id="pcA" type="password" inputmode="numeric" maxlength="8"><label>PIN nuevo (4 a 8 números)</label><input id="pcN" type="password" inputmode="numeric" maxlength="8"><label>Repite el PIN nuevo</label><input id="pcN2" type="password" inputmode="numeric" maxlength="8"><button class="btn" id="pcOk">Cambiar</button>');
@@ -1987,16 +1981,6 @@ function sClaveIA(pregunta){
   });
 }
 function sAsesor(p){LOCALAPI('getProp',{k:'GEMINI_API_KEY'}).then(ok=>ok?sAsesor0(p):sClaveIA(p||''))}
-function avisoCopia(){
-  const d=diasDesdeCopia();if(d!==null&&d<15)return;
-  if(!S.d||!(S.d.movimientosRecientes||S.d.cuentas))return;
-  const w=document.querySelector('.wrap');if(!w||document.getElementById('avCp'))return;
-  const n=document.createElement('div');n.id='avCp';n.className='note warn tap';n.style.cssText='margin:6px 0 12px;cursor:pointer';
-  n.innerHTML=d===null?'Aún no has guardado una copia de seguridad. Toca aquí para hacerla.':'Tu última copia fue hace '+d+' días. Toca aquí para guardar una nueva.';
-  n.onclick=sCopiaLocal;w.insertBefore(n,w.children[1]||null);
-}
-const render0=render;
-render=function(){render0();if(S.tab==='inicio')avisoCopia()};
 const iniciar0=iniciar;
 iniciar=async function(){if(!hOn())try{await conTiempo(LOCALAPI('tareas',{}),8000,'motor sin respuesta')}catch(e){}await iniciar0()};
 
@@ -2110,31 +2094,33 @@ async function avisarAlAbrir(forzar){
 
 /* ================= escrituras: también se envían a tu hoja (modo hoja) ================= */
 const ESCRIBE=/^(registrar|editar|eliminar|guardar|crear|cobrar|pagar|traspaso|cambioDivisa|ajustar|operacion|realizar|cancelar|asignar|compra|mover|devolver|cerrar|renombrar|configurar|convertir)/;
-const api0=api;
-api=function(n,a){return api0(n,a).then(r=>{if(ESCRIBE.test(n))hEncolar(n,a);return r})};
 function cuandoTxt(k){const t=Number(localStorage.getItem(k)||0);return t?new Date(t).toLocaleString('es-PE',{day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'}):'nunca'}
 const cargar0=cargar;
 cargar=async function(s){await cargar0(s);if(!s)hAlAbrir();if(!cargar.vez){cargar.vez=1;avisarAlAbrir()}};
 /* La bolsa necesita salir a internet: con tu hoja conectada la consulta tu propio script; sin ella, solo si configuraste un proxy propio */
 const BOLSA_HOJA=/^(ideasAcciones|historialPortafolio|inversiones|dividendosSugeridos|resumenInversiones)$/;
-const api1=api;api=function(n,a){if(hOn()&&BOLSA_HOJA.test(n))return hLlamar(n,a);return api1(n,a)};
+const api1=api;api=function(n,a){if(hOn()&&ESCRIBE.test(n))return hEscribir(n,a);if(hOn()&&BOLSA_HOJA.test(n))return hLlamar(n,a);return api1(n,a)};
 function bolsaOn(){return !!(window.APP_CONFIG&&APP_CONFIG.PROXY_URL)||hOn()}
 
-/* ================= MODO HOJA: esta app se sincroniza con tu Google Sheets (y con Telegram) =================
-   La hoja manda. La app lee de su copia local (rápido, también sin internet), envía a la hoja cada cambio que haces
-   (en cola, se reintenta solo) y baja la copia nueva cuando la hoja cambió (por ejemplo, un gasto por Telegram). */
-const H={seq:0,flush:false,pull:false,timer:null};
+/* ================= MODO HOJA =================
+   La hoja asigna los IDs y confirma las escrituras. El teléfono conserva los datos para consulta sin conexión. */
+const H={trabajo:Promise.resolve(),automatico:false,version:''};
+function hEnSerie(fn){
+  const trabajo=H.trabajo.then(fn);
+  H.trabajo=trabajo.catch(()=>{});
+  return trabajo
+}
 function hOn(){return localStorage.getItem('hOn')==='1'&&!!localStorage.getItem('hUrl')}
 function hCola(){try{return JSON.parse(localStorage.getItem('hCola')||'[]')}catch(e){return []}}
 function hGuardarCola(c){sv('hCola',JSON.stringify(c))}
 async function hPeticion(nombre,args,token){
   const u=localStorage.getItem('hUrl');
   const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),90000);
-  let r;
-  try{r=await fetch(u+(u.indexOf('?')===-1?'?':'&')+'api=1',{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({nombre:nombre,args:args||{},token:token||''}),signal:ctl.signal})}
+  let tx='';
+  try{const r=await fetch(u+(u.indexOf('?')===-1?'?':'&')+'api=1',{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify({nombre:nombre,args:args||{},token:token||''}),signal:ctl.signal});tx=await r.text()}
   catch(e){const x=new Error('Sin conexión con tu hoja');x.red=true;throw x}
   finally{clearTimeout(tm)}
-  let j,tx='';try{tx=await r.text();j=JSON.parse(tx)}catch(e){
+  let j;try{j=JSON.parse(tx);if(!j||typeof j!=='object'||(!j.ok&&!j.__auth&&!j.__error))throw new Error('Respuesta inválida')}catch(e){
     const x=new Error(/accounts\.google|ServiceLogin|Sign in|Iniciar sesión/i.test(tx)?'Tu implementación no es pública. Al implementar elige «Quién tiene acceso: Cualquier persona» y vuelve a copiar la URL.':'Tu hoja no respondió como se esperaba. Revisa que la URL termine en /exec y que hayas implementado la versión más reciente del código.');x.red=true;throw x}
   return j
 }
@@ -2149,60 +2135,96 @@ async function hLlamar(nombre,args){
   if(!t||Date.now()>Number(localStorage.getItem('hTokExp')||0))t=await hLogin();
   let j=await hPeticion(nombre,args,t);
   if(j.__auth){t=await hLogin();j=await hPeticion(nombre,args,t)}
+  if(j.__auth)throw new Error('Tu hoja rechazó la sesión. Revisa la clave de conexión.');
   if(j.__error)throw new Error(j.__error);
   return j.data
 }
-function hEncolar(n,a){
-  if(!hOn())return;
-  H.seq++;
-  const c=hCola();c.push({n:n,a:Object.assign({},a||{},{token:(a&&a.token)||tok()}),t:Date.now()});hGuardarCola(c);
-  clearTimeout(H.timer);H.timer=setTimeout(()=>hSincronizar(),1500)
-}
-/* baja la copia de la hoja si cambió (forzar = sin comparar) */
-async function hTraer(forzar){
-  if(H.pull||hCola().length)return 'ocupado';
-  H.pull=true;
-  try{
-    const seq=H.seq;
-    const v=String(await hLlamar('versionHoja',{}));
-    if(!forzar&&v===localStorage.getItem('hVer')){sv('hUlt',String(Date.now()));return 'igual'}
-    const r=await hLlamar('exportarParaLocal',{});
-    if(H.seq!==seq||hCola().length)return 'ocupado';
-    if(!forzar&&sheetOn())return 'ocupado';
-    await LOCALAPI('importar',{json:r.json,pin:''});
-    sv('hVer',v);sv('hUlt',String(Date.now()));
-    if(S.d&&!sheetOn())await cargar(true);
-    return 'cargada'
-  }finally{H.pull=false}
-}
-/* envía la cola y luego baja lo nuevo */
-async function hSincronizar(manual){
-  if(!hOn()||H.flush)return;H.flush=true;
-  try{
-    let c=hCola();
-    while(c.length){
-      try{await hLlamar(c[0].n,c[0].a);c=hCola();c.shift();hGuardarCola(c)}
-      catch(e){
-        if(e.red)throw e;
-        c=hCola();const x=c.shift();hGuardarCola(c);
-        sv('hErr',(x?x.n+': ':'')+e.message);toast('Un cambio no se pudo enviar a tu hoja: '+e.message,true)
-      }
-      c=hCola()
+async function hEnviarPendientes(){
+  let cola=hCola();
+  while(cola.length){
+    const cambio=cola[0];
+    try{await hLlamar(cambio.n,cambio.a)}
+    catch(e){
+      if(e.red)throw e;
+      throw new Error('Cambio pendiente ('+cambio.n+'): '+e.message)
     }
-    localStorage.removeItem('hRed');
-    await hTraer(manual===true);
-    if(manual===true)localStorage.removeItem('hErr')
-  }catch(e){
-    if(e&&e.red)sv('hRed','1');else sv('hErr',e.message);
-    if(manual===true)toast(e.message,true)
+    cola=hCola();
+    cola.shift();
+    hGuardarCola(cola)
   }
-  finally{H.flush=false}
+}
+async function hTraer(forzar){
+  const version=forzar?'':H.version;
+  const datos=await hLlamar('exportarParaLocal',{version});
+  if(datos.igual){sv('hUlt',String(Date.now()));return false}
+  await LOCALAPI('importar',{json:datos.json});
+  H.version=datos.version||'';
+  sv('hUlt',String(Date.now()));
+  return true
+}
+function hError(e){
+  if(e.red)sv('hRed','1');
+  sv('hErr',e.message)
+}
+function hLimpiarError(){
+  localStorage.removeItem('hRed');
+  localStorage.removeItem('hErr')
+}
+function hEscribir(nombre,args){
+  return hEnSerie(async()=>{
+    if(!hOn())throw new Error('La hoja se desconectó.');
+    // Los cambios de versiones anteriores se conservan hasta recibir confirmación de la hoja.
+    try{await hEnviarPendientes()}catch(e){hError(e);throw e}
+    if(!H.version){
+      try{
+        await hTraer(true);
+        if(S.d)await cargar(true)
+      }catch(e){hError(e);throw e}
+      if(!H.version)throw new Error('Actualiza el código de Apps Script de tu hoja para guardar desde esta versión.');
+      throw new Error('Se actualizaron los datos de la hoja. Vuelve a abrir el formulario antes de guardar.')
+    }
+    let resultado;
+    try{
+      const version=H.version;
+      resultado=await hLlamar(nombre,Object.assign({},args,{token:(args&&args.token)||tok(),versionSync:version}))
+    }
+    catch(e){
+      if(e.red){
+        hError(e);
+        H.version='';
+        throw new Error('No se confirmó el cambio. Sincroniza y revisa si aparece antes de repetirlo.')
+      }
+      if(e.message==='La hoja cambió desde la última sincronización.'){
+        try{await hTraer(true);await cargar(true)}catch(x){hError(x)}
+        throw new Error('La hoja cambió. Vuelve a abrir el formulario y revisa los datos antes de guardar.')
+      }
+      throw e
+    }
+    H.version='';
+    try{await hTraer(true);hLimpiarError();if(S.d)await cargar(true)}
+    catch(e){hError(e);toast('La hoja guardó el cambio. Falta actualizar los datos de este dispositivo.',true)}
+    return resultado
+  })
+}
+function hSincronizar(manual){
+  if(!hOn()||(!manual&&H.automatico))return Promise.resolve();
+  if(!manual)H.automatico=true;
+  return hEnSerie(async()=>{
+    if(!hOn())return;
+    try{
+      await hEnviarPendientes();
+      if(manual||!sheetOn()){
+        if(await hTraer(!!manual)&&S.d)await cargar(true)
+      }
+      hLimpiarError()
+    }catch(e){hError(e);if(manual)toast(e.message,true)}
+  }).finally(()=>{if(!manual)H.automatico=false})
 }
 function hAlAbrir(){if(hOn())hSincronizar()}
 setInterval(()=>{if(hOn()&&!document.hidden&&TOKEN&&!sheetOn())hSincronizar()},60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&hOn()&&TOKEN)hSincronizar()});
 window.addEventListener('online',()=>{if(hOn())hSincronizar()});
-function genClave(){const a=new Uint8Array(12);crypto.getRandomValues(a);return Array.from(a,x=>'abcdefghjkmnpqrstuvwxyz23456789'[x%31]).join('')}
+function genClave(){const alfabeto='abcdefghjkmnpqrstuvwxyz23456789';const a=new Uint8Array(12);crypto.getRandomValues(a);return Array.from(a,x=>alfabeto[x%alfabeto.length]).join('')}
 async function copiarTexto(t){
   try{await navigator.clipboard.writeText(t);return true}catch(e){}
   try{const ta=document.createElement('textarea');ta.value=t;ta.style.cssText='position:fixed;opacity:0';document.body.appendChild(ta);ta.select();const ok=document.execCommand('copy');ta.remove();return ok}catch(e){return false}
@@ -2237,21 +2259,21 @@ function sHoja(){
     if(u.indexOf('https://script.google.com/')!==0){toast('El enlace debe empezar con https://script.google.com/',true);return}
     if(!/\/exec$/.test(u)){toast('El enlace debe terminar en /exec (es la URL de «Aplicación web»).',true);return}
     const b=e.currentTarget;b.disabled=true;b.textContent='Conectando…';
-    const limpiar=()=>['hOn','hUrl','hPin','hTok','hTokExp'].forEach(x=>localStorage.removeItem(x));
+    const limpiar=()=>{H.version='';['hOn','hUrl','hPin','hTok','hTokExp'].forEach(x=>localStorage.removeItem(x))};
     try{
       sv('hUrl',u);sv('hPin',k);localStorage.removeItem('hTok');
       await hLogin();
       let est;try{est=await hLlamar('estadoHoja',{})}catch(x){throw new Error(/desconocida/i.test(x.message)?'Tu script es de una versión anterior. Copia el código de nuevo, pégalo en Apps Script y vuelve a implementar.':x.message)}
-      const tengo=!!(S.d&&S.d.recientes&&S.d.recientes.length);
+      const tengo=!!(S.d&&(S.d.recientes?.length||S.d.cuentas?.some(c=>c.banco!=='Efectivo'||c.saldo!==0)||S.d.archivadas?.length));
       let subir=false;
-      if(est.movimientos===0&&tengo){
+      if(est.permiteImportar&&tengo){
         if(!confirm('Tu hoja está vacía y este dispositivo ya tiene datos.\n\nAceptar = subir los datos de este dispositivo a tu hoja.\nCancelar = no conectar todavía.')){limpiar();b.disabled=false;b.textContent='Conectar';return}
         subir=true
-      }else if(est.movimientos>0&&tengo){
+      }else if(tengo){
         if(!confirm('Tu hoja ya tiene datos. Se reemplazarán los de ESTE dispositivo por los de tu hoja.\n\n¿Continuar?')){limpiar();b.disabled=false;b.textContent='Conectar';return}
       }
       ['hCola','hVer','hErr','hRed'].forEach(x=>localStorage.removeItem(x));
-      if(subir){b.textContent='Subiendo tus datos…';const exp=await LOCALAPI('exportar',{});await hLlamar('importarDesdeLocal',{json:exp})}
+      if(subir){b.textContent='Subiendo tus datos…';const exp=await LOCALAPI('exportar',{});await hLlamar('importarDesdeLocal',{json:exp,version:est.version})}
       sv('hOn','1');
       b.textContent='Descargando de tu hoja…';
       await hTraer(true);
@@ -2263,7 +2285,7 @@ function sHoja(){
 function sHojaOn(){
   const n=hCola().length,err=localStorage.getItem('hErr');
   abrirSheet('Mi hoja','<div class="row2"><div class="mid"><b>Conectada</b><small>Última revisión: '+cuandoTxt('hUlt')+'</small></div></div>'
-    +(n?'<div class="note warn">'+n+' cambio'+(n===1?'':'s')+' por enviar a tu hoja'+(localStorage.getItem('hRed')?' (sin conexión; se reintenta solo)':'')+'.</div>':'')
+    +(n?'<div class="note warn">'+n+' cambio'+(n===1?'':'s')+' pendiente'+(n===1?'':'s')+' de la versión anterior.</div>':'')
     +(err?'<div class="note warn">'+esc(err)+'</div>':'')
     +'<div class="bn" style="margin:14px 0 2px">Telegram (opcional)</div><div class="note">Registra gastos escribiéndole a tu propio bot. 1) En Telegram habla con <b>@BotFather</b> → /newbot y copia el token. 2) Habla con <b>@userinfobot</b> para ver tu ID. Si tienes clave de IA (Más → Inteligencia artificial), el bot entiende frases como «gasté 25 en almuerzo».</div><input id="tgT" placeholder="Token del bot" autocapitalize="off" autocorrect="off" spellcheck="false"><input id="tgC" inputmode="numeric" placeholder="Tu ID de chat (números)" style="margin-top:8px"><button class="btn sec" id="tgOk">Conectar Telegram</button>'
     +'<button class="btn" id="hSy">Sincronizar ahora</button><button class="btn sec" id="hEn">Copiar enlace para otro dispositivo</button><button class="btn sec" id="hOff">Desconectar</button>'
@@ -2271,7 +2293,7 @@ function sHojaOn(){
   bind('tgOk',async e=>{const b=e.currentTarget;b.disabled=true;try{await hLlamar('guardarTelegram',{token:val('tgT'),chatId:val('tgC'),url:localStorage.getItem('hUrl')});toast('Telegram conectado ✓ Escríbele /ayuda a tu bot');$('#tgT').value=''}catch(x){toast(/desconocida/i.test(x.message)?'Tu script es antiguo: copia el código de nuevo y vuelve a implementar.':x.message,true)}b.disabled=false});
   bind('hSy',e=>{e.currentTarget.disabled=true;hSincronizar(true).then(()=>sHoja())});
   bind('hEn',async()=>{const t=localStorage.getItem('hUrl')+'#'+localStorage.getItem('hPin');if(await copiarTexto(t))toast('Enlace copiado ✓');else toast('No pude copiar.',true)});
-  bind('hOff',()=>{if(!confirm('¿Desconectar de tu hoja? Esta app se queda con los datos que tiene ahora y vuelve a funcionar sola.'))return;['hOn','hUrl','hPin','hTok','hTokExp','hCola','hVer','hErr','hRed','hUlt'].forEach(k=>localStorage.removeItem(k));pintarTabs();toast('Desconectada');cerrarSheet()})
+  bind('hOff',()=>hEnSerie(()=>{if(hCola().length){toast('Aún hay cambios pendientes en tu hoja.',true);return}if(!confirm('¿Desconectar de tu hoja? Esta app se queda con los datos que tiene ahora y vuelve a funcionar sola.'))return;['hOn','hUrl','hPin','hTok','hTokExp','hCola','hVer','hErr','hRed','hUlt'].forEach(k=>localStorage.removeItem(k));H.version='';pintarTabs();toast('Desconectada');cerrarSheet()}))
 }
 
 

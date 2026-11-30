@@ -31,8 +31,10 @@ function restaurar(txt) {
   (o.sheets || []).forEach(function (s) { const h = new self.Sheet(s.name, s.id); h.d = s.d; st.sheets[s.name] = h; });
 }
 function guardar() {
-  guardando = guardando.then(function () { const txt = serializar(self.__store); return idb('readwrite', function (s) { return s.put(txt, KEY); }); }).catch(function (e) { self.postMessage({ aviso: 'No se pudo guardar: ' + e }); });
-  return guardando;
+  const txt = serializar(self.__store);
+  const escritura = guardando.then(function () { return idb('readwrite', function (s) { return s.put(txt, KEY); }); });
+  guardando = escritura.catch(function () {});
+  return escritura;
 }
 
 // ---- Red síncrona (la usan Gemini y el tipo de cambio) ----
@@ -89,13 +91,16 @@ const ops = {
   },
   importar: function (a) {
     const P = self.PropertiesService.getScriptProperties();
-    const pin = P.getProperty('DASHBOARD_PIN'), sec = P.getProperty('SESSION_SECRET'), gem = P.getProperty('GEMINI_API_KEY');
-    let o; try { o = JSON.parse(a.json); } catch (e) { throw new Error('El archivo no es una copia válida.'); }
-    if (!o || o.v !== 1 || !Array.isArray(o.sheets)) throw new Error('El archivo no es una copia válida.');
-    if (!pin) a.pin = pinValido(a.pin);
+    if (!P.getProperty('DASHBOARD_PIN')) throw new Error('Inicia sesión en este dispositivo antes de sincronizar.');
+    let o; try { o = JSON.parse(a.json); } catch (e) { throw new Error('La hoja envió datos inválidos.'); }
+    if (!o || o.v !== 1 || !Array.isArray(o.sheets) || !o.sheets.length ||
+        !o.sheets.every(function (s) { return s && typeof s.name === 'string' && Array.isArray(s.d); })) {
+      throw new Error('La hoja envió datos inválidos.');
+    }
+    const props = self.__store.props;
     restaurar(a.json);
-    const Q = self.PropertiesService.getScriptProperties();
-    Q.setProperty('DASHBOARD_PIN', pin || a.pin); Q.setProperty('SESSION_SECRET', sec || aleatorio()); if (gem) Q.setProperty('GEMINI_API_KEY', gem);
+    self.__store.props = props;
+    delete props.ESTRUCTURA_VERSION;
     return true;
   },
   borrarTodo: function () { const st = self.__store; st.sheets = {}; st.props = {}; st.nextId = 1; return true; },
@@ -113,6 +118,10 @@ self.onmessage = function (ev) {
     pendiente = false;
     try { res = ops[m.op](m.a || {}); } catch (e) { err = e.message || String(e); }
     const g = pendiente || m.op === 'borrarTodo' || m.op === 'importar' ? guardar() : Promise.resolve();
-    return g.then(function () { self.postMessage(err ? { id: m.id, err: err } : { id: m.id, res: res }); });
+    return g.then(function () {
+      self.postMessage(err ? { id: m.id, err: err } : { id: m.id, res: res });
+    }).catch(function (e) {
+      self.postMessage({ id: m.id, err: 'No se pudo guardar en este dispositivo: ' + e.message });
+    });
   });
 };
