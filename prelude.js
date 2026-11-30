@@ -115,3 +115,21 @@ function api_datosHoja() {
   });
   return out;
 }
+
+
+/* El historial muestra el cargo completo; los reportes conservan el monto personal. */
+(function () {
+  const original = movimientoParaApp_;
+  movimientoParaApp_ = function (m, nombres) {
+    const r = original(m, nombres);
+    const division = String(m.notas || '').match(RE_DIVIDIDO_);
+    if (division) r.totalDividido = numero_(division[2]);
+    const salida = m.tipo === 'Transferencia' && m.monto < 0 &&
+      String(m.notas || '').match(/Ref\. PrestamoOtorgado #(\d+)(?:\D|$)/);
+    if (salida) {
+      const deuda = buscarFilaPorId_('PrestamosOtorgados', salida[1]);
+      if (deuda && deuda.fila[13]) r.cargoDeDivision = deuda.fila[13];
+    }
+    return r;
+  };
+})();
