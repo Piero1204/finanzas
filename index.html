@@ -530,8 +530,50 @@ function vInicio(){
     const a=it.a;return '<button class="acc" data-cu="'+esc(a.id)+'"><small><i class="dot" style="background:'+esc(a.color||'var(--ac)')+'"></i>'+esc(a.banco)+'</small><b class="'+(a.saldo<0?'neg':'')+'">'+fm(a.saldo,a.moneda)+'</b><small>'+a.moneda+' · '+esc(a.tipo)+'</small></button>'}).join('')
     +'<button class="acc add" id="btnNuevaCuenta">'+ic('plus')+'</button></div>';
   h+='<div class="qa">'+[['gasto','minus','Gasto'],['ingreso','plus','Ingreso'],['traspaso','arrow-right-left','Traspaso'],['cambio','banknote','Cambio'],['programar','calendar-clock','Programar']].map(q=>'<button data-q="'+q[0]+'"><span class="c">'+ic(q[1])+'</span>'+q[2]+'</button>').join('')+'</div>';
-  h+=hTarjetas()+hProximos()+hPlan()+hMetas()+hFondo()+hResumen()+hInsights()+hPerfilCard()+hRecientes();
+  h+=hPromedios()+hTarjetas()+hProximos()+hPlan()+hMetas()+hFondo()+hResumen()+hInsights()+hPerfilCard()+hRecientes();
   return h;
+}
+function indicadoresIngresos(d,horas){
+  const hoy=pd(d.hoy), mensual=d.resumen.Mensual, anual=d.resumen.Anual;
+  const anio=hoy.getFullYear(), diasMes=hoy.getDate();
+  const inicio=Date.UTC(anio,0,1), fecha=Date.UTC(anio,hoy.getMonth(),diasMes);
+  const diasAnio=(Date.UTC(anio+1,0,1)-inicio)/86400000;
+  const diasTranscurridos=(fecha-inicio)/86400000+1;
+  const ingresoAnterior=Number(anual.prev?.ingresos)||0;
+  const ingresoAnual=ingresoAnterior>0?ingresoAnterior:anual.ingresos*diasAnio/diasTranscurridos;
+  return {
+    ingresosDia:mensual.ingresos/diasMes,
+    gastosDia:mensual.egresos/diasMes,
+    tarifa:ingresoAnual>0?ingresoAnual/horas:null,
+    base:ingresoAnterior>0?'Ingresos de '+(anio-1):'Proyección anual a partir de '+anio
+  }
+}
+function horasTarifa(){
+  const horas=Number(localStorage.getItem('fin_horasTarifa'));
+  return Number.isInteger(horas)&&horas>=1&&horas<=8784?horas:4000
+}
+function hPromedios(){
+  const d=S.d,c=S.cur;
+  if(!pd(d.hoy)||!d.resumen?.Mensual||!d.resumen?.Anual)return '';
+  const horas=horasTarifa(),m=indicadoresIngresos(d,horas);
+  const monto=n=>fm(conv(n,c),c);
+  return '<div class="card"><h3>Promedios de este mes</h3>'
+    +'<div class="kpis"><div class="kpi"><small>Ingreso diario</small><b class="pos">'+monto(m.ingresosDia)+'</b></div>'
+    +'<div class="kpi"><small>Gasto diario</small><b class="neg">'+monto(m.gastosDia)+'</b></div></div>'
+    +'<div class="row2"><div class="mid"><b>Referencia para cobrar por hora</b><small>'
+    +(m.tarifa===null?'Registra ingresos para calcularla':esc(m.base)+' · '+fn(horas,0)+' h/año')
+    +'</small></div><b>'+(m.tarifa===null?'—':monto(m.tarifa)+'/h')+'</b>'
+    +'<button class="chip" id="btnHorasTarifa">Ajustar</button></div></div>';
+}
+function sHorasTarifa(){
+  abrirSheet('Referencia por hora','<div class="note">Dividimos tus ingresos anuales registrados (o la proyección del año en curso) entre las horas elegidas. Estima cuántas horas puedes facturar para comparar cuánto te conviene cobrar.</div>'
+    +'<label for="horasTarifa">Horas al año</label><input id="horasTarifa" type="number" min="1" max="8784" step="1" inputmode="numeric" value="'+horasTarifa()+'">'
+    +'<button class="btn" id="guardarHorasTarifa">Guardar</button>');
+  bind('guardarHorasTarifa',()=>{
+    const horas=Number(val('horasTarifa'));
+    if(!Number.isInteger(horas)||horas<1||horas>8784){toast('Ingresa un número entero entre 1 y 8784.',true);return}
+    sv('fin_horasTarifa',String(horas));cerrarSheet();render()
+  })
 }
 function iconoCuenta(t){return {Efectivo:'banknote',Banco:'landmark',Ahorros:'piggy-bank',Inversion:'trending-up','Billetera Digital':'smartphone'}[t]||'wallet'}
 function tjBar(x){const u=x.utilizacion,cl=u>=70?'bad':u>=30?'warn':'ok';return x.linea>0?'<div class="bar"><i class="'+cl+'" style="width:'+Math.min(100,u)+'%"></i></div>':''}
@@ -679,7 +721,7 @@ function postInicio(){
   bind('btnRef',async e=>{const b=e.currentTarget;b.querySelector('svg')&&b.querySelector('svg').classList.add('spin');await cargar(false)});
   bind('btnTema',cambiarTema);bind('btnOjo',toggleOculto);bind('btnChat',()=>sAsesor());
   bind('btnCur',()=>{S.cur=MONEDAS[(MONEDAS.indexOf(S.cur)+1)%3];sv('fin_cur',S.cur);render()});
-  bind('btnNuevaCuenta',()=>formCuenta());
+  bind('btnNuevaCuenta',()=>formCuenta());bind('btnHorasTarifa',sHorasTarifa);
   bind('btnProg',e=>{e.stopPropagation();formMov('programar')});bind('btnPagos',e=>{e.stopPropagation();sPagos('proximos')});
   bind('btnPlan',()=>sPlan());bind('btnMetas',()=>sMetas());bind('btnFondo',formFondo);
   bind('btnIAref',()=>cargarIA(true));
