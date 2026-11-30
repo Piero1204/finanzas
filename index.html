@@ -661,17 +661,9 @@ function hResumen(){
   return h+'</div>';
 }
 function hPerfilCard(){
-  return '<div class="card" id="cardPerfil"><h3>Tu perfil financiero<button class="chip" id="btnPerfil">'+ic('user-round-search')+' Ver completo</button></h3><div id="perfilBody"><div class="sk" style="height:48px;margin:0"></div></div><button class="btn sec" id="btnAnalista" style="margin-top:10px">'+ic('message-circle')+' Preguntarle al analista</button></div>';
+  return '<div class="card" id="cardPerfil"><h3>Tu perfil financiero<button class="chip" id="btnPerfil">'+ic('user-round-search')+' Ver completo</button></h3><button class="btn sec" id="btnAnalista" style="margin-top:10px">'+ic('message-circle')+' Preguntarle al analista</button></div>';
 }
 const NV={ok:'baja',atencion:'media',alerta:'alta',info:''};
-async function cargarPerfilCard(){
-  const b=document.getElementById('perfilBody');if(!b)return;
-  try{
-    const r=await api('perfil',{});const cur=document.getElementById('perfilBody');if(!cur)return;
-    S.perfil=r;
-    cur.innerHTML='<div style="font-size:18px;font-weight:700;margin-bottom:2px">'+esc(r.arquetipo.nombre)+'</div><div class="mut" style="font-size:13.5px;line-height:1.4">'+esc(r.arquetipo.explicacion)+'</div>'+(r.narrativa&&r.narrativa.resumen?'<div style="margin-top:8px;font-size:14px;line-height:1.45">'+esc(r.narrativa.resumen)+'</div>':'');
-  }catch(e){const cur=document.getElementById('perfilBody');if(cur)cur.innerHTML='<div class="empty">No pude armar tu perfil todavía.</div>'}
-}
 async function sPerfil(forzar){
   const b=abrirSheet('Tu perfil financiero','<div id="pfB"><div class="sk" style="height:120px"></div></div>',{full:true});
   let r;try{r=await api('perfil',{forzar:!!forzar})}catch(e){if(e.message!=='auth')$('#pfB').innerHTML='<div class="empty">No pude cargar el perfil.</div>';return}
@@ -702,7 +694,7 @@ async function sPerfil(forzar){
   bind('pfR',()=>sPerfil(true));
 }
 function hInsights(){
-  return '<div class="card" id="cardIA"><h3>Recomendaciones<button class="chip" id="btnIAref">'+ic('sparkles')+' Analizar</button></h3><div id="iaBody"><div class="sk" style="height:60px;margin:0"></div></div></div>';
+  return '<div class="card" id="cardIA"><h3>Recomendaciones<button class="chip" id="btnIAref">'+ic('sparkles')+' Analizar</button></h3><div id="iaBody"></div></div>';
 }
 function filaMov(m){
   const ing=/^Ingreso/.test(m.tipo),tr=m.tipo==='Transferencia'||m.tipo==='Ajuste';
@@ -742,7 +734,6 @@ function postInicio(){
   segBind('segResCur',v=>{S.resCur=v;sv('fin_rescur',v);render()});
   graficosResumen();
   bind('btnPerfil',()=>sPerfil());bind('btnAnalista',()=>sAsesor());
-  cargarIA(false);cargarPerfilCard();
 }
 function irMovsPeriodo(moneda){
   const hoy=pd(S.d.hoy)||new Date(),p=n=>String(n).padStart(2,'0'),iso=x=>x.getFullYear()+'-'+p(x.getMonth()+1)+'-'+p(x.getDate());
@@ -867,12 +858,16 @@ function dividirUI(box,cfg){
   };
 }
 async function formDividir(m){
-  let personas=[];try{personas=await personasParaGasto()}catch(e){if(e.message!=='auth')toast('No se pudo cargar la lista de personas.',true)}
   abrirSheet('Dividir gasto','<div class="note">Pagaste <b style="color:var(--tx)">'+fm(m.monto,m.moneda)+'</b> por «'+esc(m.descripcion)+'». Tu parte sigue siendo gasto tuyo; lo de los demás pasa a Deudas como "por cobrar".</div><div id="dvBox"></div><div class="btns"><button class="btn sec" id="dvBack">Cancelar</button><button class="btn" id="dvOk">Dividir</button></div>');
-  const pn=dividirUI($('#dvBox'),{total:()=>m.monto,moneda:()=>m.moneda,personas:personas});
+  const box=$('#dvBox');
+  const pn=dividirUI(box,{total:()=>m.monto,moneda:()=>m.moneda});
+  personasParaGasto().then(lista=>{if(box.isConnected)pn.actualizarPersonas(lista)})
+    .catch(e=>{if(box.isConnected&&e.message!=='auth')toast('No se pudo cargar la lista de personas.',true)});
   bind('dvBack',()=>detalleMov(m.id));
   bind('dvOk',e=>{let d;try{d=pn.leer()}catch(x){toast(x.message,true);return}
-    hacer(e.currentTarget,()=>api('registrarDivision',{token:tok(),id:m.id,modo:d.modo,personas:d.personas}),'Gasto dividido ✓').then(async()=>{if(hOn())await H.trabajo;if(S.tab==='movs')cargarMovs(true);detalleMov(m.id)}).catch(()=>{});
+    const datos={token:tok(),id:m.id,modo:d.modo,personas:d.personas};
+    if(hOn()){hGuardarFormulario('registrarDivision',datos,{descripcion:'Dividir: '+(m.descripcion||'Gasto'),monto:m.monto,moneda:m.moneda});return}
+    hacer(e.currentTarget,()=>api('registrarDivision',datos),'Gasto dividido ✓').then(()=>{if(S.tab==='movs')cargarMovs(true);detalleMov(m.id)}).catch(()=>{});
   });
 }
 function formMov(modo,pre){
@@ -1005,16 +1000,13 @@ function formMov(modo,pre){
       try{datos.division=dividir.leer()}catch(x){toast(x.message,true);return}
     }
     const rec=clase==='gasto'&&!prog&&chk('mRec');
-    if(hOn()&&!nombreOtro&&!dividir&&!rec){
-      try{
-        hGuardarMovimiento(datos);
-        cerrarSheet();
-        toast('Guardado en este dispositivo · Pendiente de envío');
-        hProgramarEnvio()
-      }catch(x){toast(x.message,true)}
+    const operacion=nombreOtro?'compraParaOtro':(dividir?'registrarDividido':'registrar');
+    if(hOn()&&!rec){
+      const descripcion=dividir?'Gasto dividido':nombreOtro?'Compra para '+nombreOtro:'';
+      hGuardarFormulario(operacion,datos,Object.assign({},datos,{descripcion:datos.descripcion||descripcion}));
       return
     }
-    hacer(e.currentTarget,async()=>{const r=await api(nombreOtro?'compraParaOtro':(dividir?'registrarDividido':'registrar'),datos);
+    hacer(e.currentTarget,async()=>{const r=await api(operacion,datos);
       if(rec){const f=pd(val('mFecha'))||new Date();try{await api('guardarRecurrente',{token:T+'r',descripcion:val('mDesc').trim()||val('mSub')||val('mCat')||'Suscripción',tipo:'Gasto',monto:val('mMonto'),moneda,dia:f.getDate(),categoria:val('mCat'),subcategoria:val('mSub'),cuentaId:medio==='Tarjeta'?'':cuentaId,ultima:val('mFecha')})}catch(x){toast('Se registró el gasto, pero no pude programar la repetición: '+x.message,true)}}
       return r},null).then(r=>{if(rec)setTimeout(()=>toast('Registrado y se repetirá cada mes ✓'),1200);cerrarSheet();if(dividir&&r&&r.personas){toast('Dividido: tu parte '+fm(r.yo,moneda)+' · te deben '+fm(r.total-r.yo,moneda)+' ✓');if(S.tab==='movs')cargarMovs(true);return}toast(nombreOtro?(modoOtro==='devuelve'?'Anotado: '+nombreOtro+' te debe '+fm(Number(String(datos.monto).replace(',','.')),moneda)+' ✓':'Registrado como regalo ✓'):(r&&r.programado||prog?'Programado ✓':(r&&r.cuotas>1?'Registrado en '+r.cuotas+' cuotas de '+fm(r.cuota,moneda)+' ✓':'Registrado ✓')));if(nombreOtro&&modoOtro==='devuelve')cargar(true)}).catch(()=>{});
   });
@@ -1041,7 +1033,12 @@ function formTraspaso(origenId){
   };
   segBind('tMon',v=>{mo=v;llenar()});llenar();
   $('#tO').onchange=()=>{const cur=val('tD');const l=cuentasPor(mo).filter(c=>String(c.id)!==String(val('tO')));$('#tD').innerHTML=cuentaOpts(l,l.some(c=>String(c.id)===cur)?cur:'')};
-  bind('tOk',e=>hacer(e.currentTarget,()=>api('traspaso',{token:T,cuentaOrigenId:val('tO'),cuentaDestinoId:val('tD'),monto:val('tM'),nota:val('tN')}),'Listo ✓').then(()=>cerrarSheet()).catch(()=>{}));
+  bind('tOk',e=>{
+    const datos={token:T,cuentaOrigenId:val('tO'),cuentaDestinoId:val('tD'),monto:val('tM'),nota:val('tN')};
+    if(!(nm(datos.monto)>0)||!datos.cuentaOrigenId||!datos.cuentaDestinoId){toast('Elige las cuentas y escribe un monto válido.',true);return}
+    if(hOn()){hGuardarFormulario('traspaso',datos,{descripcion:datos.nota||'Traspaso entre cuentas',monto:datos.monto,moneda:mo});return}
+    hacer(e.currentTarget,()=>api('traspaso',datos),'Listo ✓').then(()=>cerrarSheet()).catch(()=>{})
+  });
 }
 function formCambio(){
   const T=tok();let mo='PEN',md='USD';
@@ -1061,7 +1058,10 @@ function formCambio(){
   $('#cM').oninput=tasa;$('#cMD').oninput=tasa;
   bind('cOk',e=>{
     if(mo===md){toast('Elige monedas distintas.',true);return}
-    hacer(e.currentTarget,()=>api('cambioDivisa',{token:T,monedaOrigen:mo,montoOrigen:val('cM'),cuentaOrigenId:val('cOc'),monedaDestino:md,montoDestino:val('cMD'),cuentaDestinoId:val('cDc'),comision:val('cC')}),'Cambio registrado ✓').then(()=>cerrarSheet()).catch(()=>{});
+    const datos={token:T,monedaOrigen:mo,montoOrigen:val('cM'),cuentaOrigenId:val('cOc'),monedaDestino:md,montoDestino:val('cMD'),cuentaDestinoId:val('cDc'),comision:val('cC')};
+    if(!datos.cuentaOrigenId||!datos.cuentaDestinoId||!(num(datos.montoOrigen)>0&&num(datos.montoDestino)>0)){toast('Elige las cuentas y escribe ambos montos.',true);return}
+    if(hOn()){hGuardarFormulario('cambioDivisa',datos,{descripcion:'Cambio de '+mo+' a '+md,monto:datos.montoOrigen,moneda:mo});return}
+    hacer(e.currentTarget,()=>api('cambioDivisa',datos),'Cambio registrado ✓').then(()=>cerrarSheet()).catch(()=>{});
   });
 }
 
@@ -2159,21 +2159,27 @@ function hEnvios(){
   return cola
 }
 function hGuardarEnvios(cola){localStorage.setItem('hEnvios',JSON.stringify(cola))}
-function hGuardarMovimiento(datos){
+function hGuardarFormulario(nombre,datos,vista){
+  try{hGuardarMovimiento(datos,nombre,vista)}catch(e){toast('No se pudo guardar en este dispositivo: '+e.message,true);return}
+  cerrarSheet();
+  toast('Guardado en este dispositivo · Pendiente de envío');
+  hProgramarEnvio()
+}
+function hGuardarMovimiento(datos,nombre,vista){
   const cola=hEnvios();
   if(cola.some(x=>x.datos.token===datos.token))return;
-  hGuardarEnvios(cola.concat({datos,estado:'pendiente'}));
+  hGuardarEnvios(cola.concat({datos,nombre,vista,estado:'pendiente'}));
   hPintarEnvios()
 }
 function hContenidoEnvios(cola){
   if(!cola.length)return '';
   const estados={pendiente:'Pendiente de envío',enviando:'Verificando envío',enviado:'Guardado en la hoja · Actualizando',rechazado:'Rechazado por la hoja',dudoso:'Envío por verificar'};
   return '<div class="card"><h3>Movimientos pendientes de sincronizar</h3>'+cola.map(x=>{
-    const d=x.datos, revisar=['rechazado','dudoso'].includes(x.estado);
+    const d=x.vista||x.datos, revisar=['rechazado','dudoso'].includes(x.estado);
     return '<div class="row2"><div class="mid"><b>'+esc(d.descripcion||d.subcategoria||d.categoria||(d.clase==='gasto'?'Gasto':'Ingreso'))+'</b>'
       +'<small>'+esc(estados[x.estado]||'Pendiente')+(x.error?' · '+esc(x.error):'')+'</small></div>'
       +'<b>'+fm(nm(d.monto),d.moneda)+'</b>'
-      +(revisar?'<button class="chip" data-h-revisar="'+esc(d.token)+'">Revisar</button>':'')+'</div>'
+      +(revisar?'<button class="chip" data-h-revisar="'+esc(x.datos.token)+'">Revisar</button>':'')+'</div>'
   }).join('')+'</div>'
 }
 function hPanelEnvios(){
@@ -2214,7 +2220,7 @@ async function hEnviarMovimientos(){
       if(!hEnvios().some(e=>e.datos.token===token&&e.estado==='pendiente'))continue;
       hCambiarEnvio(token,{estado:'enviando'});
       try{
-        await hLlamar('registrar',x.datos,t);
+        await hLlamar(x.nombre||'registrar',x.datos,t);
         hCambiarEnvio(token,{estado:'enviado'});
         H.refrescar=true
       }catch(e){
@@ -2431,7 +2437,7 @@ function sHojaOn(){
 
 /* arranque */
 window.addEventListener('load',()=>{iniciar()});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.d&&!sheetOn())cargar(true)});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&S.d&&!sheetOn()&&!hOn())cargar(true)});
 </script>
 </body>
 </html>
