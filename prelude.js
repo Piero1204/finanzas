@@ -133,3 +133,18 @@ function api_datosHoja() {
     return r;
   };
 })();
+
+
+/* Inicio usa las cotizaciones guardadas. La pantalla Bolsa actualiza sus precios al abrirla. */
+(function () {
+  const dashboard = api_dashboard;
+  api_dashboard = function (args, usuario) {
+    const refrescar = actualizarCotizaciones_;
+    actualizarCotizaciones_ = leerCotizaciones_;
+    try {
+      return dashboard(args, usuario);
+    } finally {
+      actualizarCotizaciones_ = refrescar;
+    }
+  };
+})();
