@@ -19,7 +19,6 @@ Si alguna pieza queda de otra versión, la app lo detecta, se repara sola una ve
 ─────────────────────────────────────────
 Abre el enlace en el celular, crea tu PIN y listo: los datos quedan en tu teléfono.
 Instálala como app: en Chrome, menú ⋮ > "Agregar a la pantalla principal".
-Guarda copias de seguridad desde Más > Copia de seguridad.
 
 ─────────────────────────────────────────
 3. TU PROPIA HOJA DE GOOGLE (opcional)
@@ -30,6 +29,15 @@ Todo se hace desde la app: Más > Conectar con mi hoja, y sigue los 6 pasos
 Aplicación web con acceso "Cualquier persona", pegar la URL /exec).
 Para otro dispositivo: en el primero, Más > Mi hoja > "Copiar enlace para otro dispositivo" y pégalo en el segundo.
 Ese enlace incluye tu clave de conexión: no lo compartas.
+
+Si ya tenías una hoja conectada, abre Extensiones > Apps Script desde esa misma hoja y actualiza
+el código con codigo-hoja.gs. Guarda, ejecuta actualizarConexionHoja y concede los permisos que solicite.
+Luego usa Implementar > Administrar implementaciones > Editar > Nueva versión en la implementación
+actual para conservar su URL /exec. No ejecutes instalarTodo en una hoja que ya estaba en uso.
+En la app, abre Más > Mi hoja y toca Sincronizar ahora.
+
+Con una hoja conectada, necesitas internet para guardar cambios. Sin internet puedes consultar la
+última sincronización. La exportación de movimientos en CSV sigue en Más.
 
 ─────────────────────────────────────────
 4. INTELIGENCIA ARTIFICIAL (opcional)
