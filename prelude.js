@@ -148,3 +148,31 @@ function api_datosHoja() {
     }
   };
 })();
+
+
+/* El resumen de hábitos se puede leer sin esperar a la IA. */
+(function () {
+  const perfil = api_perfil;
+  api_perfil = function (args) {
+    if (!args || !args.soloDatos) return perfil(args);
+    const proveedor = iaProveedor_;
+    const disponible = !!proveedor();
+    iaProveedor_ = function () { return null; };
+    try {
+      const datos = perfil(args);
+      datos.iaDisponible = disponible;
+      return datos;
+    } finally {
+      iaProveedor_ = proveedor;
+    }
+  };
+})();
+
+perfilNarrativa_ = function (o, arquetipo, hallazgos) {
+  const instrucciones = 'Interpreta hábitos financieros observables en español peruano. No diagnostiques ni atribuyas rasgos fijos o emociones como hechos. ' +
+    'No recites los indicadores. Explica una tensión entre dos hábitos, da una interpretación plausible y una explicación alternativa para cada patrón, vinculándolas a evidencia concreta. ' +
+    'Distingue lo observado de las hipótesis y propone un experimento de una semana que pueda confirmar o refutar la interpretación. ' +
+    'Responde solo JSON con titulo, resumen (3 a 5 frases), habitos (hasta tres textos sobre evidencia, hipótesis y alternativa) y siguiente_paso.';
+  const evidencia = { arquetipo: arquetipo, indicadores: o.indicadores, mensual: o.mensual, hallazgos: hallazgos };
+  return extraerJSON_(iaTexto_(instrucciones, JSON.stringify(evidencia), 1500));
+};

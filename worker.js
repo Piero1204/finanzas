@@ -57,7 +57,8 @@ self.__host = {
   }
 };
 
-const VQ = self.location.search || '';   // ?v=versión: evita que el navegador reutilice piezas viejas guardadas
+const VQ = self.location.search || '';
+const soloConsulta = new URLSearchParams(VQ).get('consulta') === '1';   // ?v=versión: evita que el navegador reutilice piezas viejas guardadas
 importScripts('config.js' + VQ, 'shim.js' + VQ, 'gs-bundle.js' + VQ, 'prelude.js' + VQ);
 
 let listo = abrirDB().then(function () { return idb('readonly', function (s) { return s.get(KEY); }); }).then(function (txt) { if (txt) restaurar(txt); });
@@ -117,8 +118,13 @@ self.onmessage = function (ev) {
   cola = cola.then(function () { return listo; }).then(function () {
     let res, err;
     pendiente = false;
-    try { res = ops[m.op](m.a || {}); } catch (e) { err = e.message || String(e); }
-    const g = pendiente || m.op === 'borrarTodo' || m.op === 'importar' ? guardar() : Promise.resolve();
+    try {
+      if (soloConsulta && (m.op !== 'llamar' || !['analista', 'perfil', 'recomendaciones'].includes(m.a?.nombre))) {
+        throw new Error('Este proceso solo atiende análisis.');
+      }
+      res = ops[m.op](m.a || {});
+    } catch (e) { err = e.message || String(e); }
+    const g = !soloConsulta && (pendiente || m.op === 'borrarTodo' || m.op === 'importar') ? guardar() : Promise.resolve();
     return g.then(function () {
       self.postMessage(err ? { id: m.id, err: err } : { id: m.id, res: res });
     }).catch(function (e) {

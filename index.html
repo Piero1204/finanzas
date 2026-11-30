@@ -26,6 +26,14 @@ try{
   w.onerror=function(e){window.__werr=(e.message||'error')+(e.filename?' ('+String(e.filename).split('/').pop()+')':'');console.error(e.message||e)};
 }catch(e){}
 window.LOCALAPI=function(op,a){return new Promise(function(ok,no){if(!w){no(new Error('Tu navegador no es compatible. Abre el enlace con Chrome o Safari actualizado.'));return}const id=++n;pend[id]={ok:ok,no:no};w.postMessage({id:id,op:op,a:a})})};
+window.ANALYSISAPI=function(nombre,args,token){return new Promise(function(ok,no){
+  const w=new Worker('worker.js?v='+window.APP_VER+'&consulta=1');
+  const terminar=function(fn,dato){clearTimeout(tm);w.terminate();fn(dato)};
+  const tm=setTimeout(function(){terminar(no,new Error('El análisis tardó demasiado. Intenta de nuevo.'))},65000);
+  w.onmessage=function(e){const m=e.data;if(m.id!==1)return;terminar(m.err?no:ok,m.err?new Error(m.err):m.res)};
+  w.onerror=function(e){terminar(no,new Error(e.message||'No se pudo iniciar el análisis.'))};
+  w.postMessage({id:1,op:'llamar',a:{nombre:nombre,args:args,token:token}});
+})};
 function runner(){let s,f;const o={withSuccessHandler:function(x){s=x;return o},withFailureHandler:function(x){f=x;return o},apiLlamar:function(nombre,args,token){LOCALAPI('llamar',{nombre:nombre,args:args,token:token}).then(s,f)}};return o}
 window.LOCALRUN=runner;
 try{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist()}catch(e){}
@@ -309,6 +317,10 @@ input:focus,select:focus,textarea:focus{border-color:var(--ac);box-shadow:0 0 0 
 .car{scroll-padding-left:16px}
 .two>*,.two input,.two select{min-width:0}
 input[type=date],input[type=datetime-local],input[type=month]{min-width:0;max-width:100%}
+
+.asC,#asAll{appearance:auto;-webkit-appearance:checkbox;accent-color:var(--ac);width:20px!important;height:20px;flex:0 0 20px;margin:0;padding:0}
+.proceso{padding:16px 4px;font-size:14px;color:var(--mut)}
+.proceso progress{display:block;width:100%;height:7px;margin-top:9px;accent-color:var(--ac)}
 </style>
 </head>
 <body>
@@ -383,6 +395,15 @@ function abrirSheet(titulo,html,opt){
 }
 function cerrarSheet(silencioso){const o=$('#ov');if(o)o.remove();if(!silencioso)document.body.style.overflow=''}
 function sheetOn(){return !!$('#ov')}
+function progreso(texto){
+  return '<div class="proceso" role="status">'+esc(texto)+'<progress aria-label="'+esc(texto)+'"></progress></div>'
+}
+async function apiAnalisis(nombre,args){
+  const r=await window.ANALYSISAPI(nombre,args||{},TOKEN);
+  if(r?.__auth)throw new Error('La sesión local terminó. Vuelve a iniciar sesión.');
+  if(r?.__error)throw new Error(r.__error);
+  return r?.data
+}
 function bind(id,fnc){const e=document.getElementById(id);if(e)e.onclick=fnc;return e}
 function val(id){const e=document.getElementById(id);return e?e.value:''}
 function chk(id){const e=document.getElementById(id);return !!(e&&e.checked)}
@@ -665,33 +686,62 @@ function hPerfilCard(){
 }
 const NV={ok:'baja',atencion:'media',alerta:'alta',info:''};
 async function sPerfil(forzar){
-  const b=abrirSheet('Tu perfil financiero','<div id="pfB"><div class="sk" style="height:120px"></div></div>',{full:true});
-  let r;try{r=await api('perfil',{forzar:!!forzar})}catch(e){if(e.message!=='auth')$('#pfB').innerHTML='<div class="empty">No pude cargar el perfil.</div>';return}
+  const b=abrirSheet('Tu perfil financiero','<div id="pfB">'+progreso('Leyendo tus hábitos financieros…')+'</div>',{full:true});
+  const destino=b.querySelector('#pfB');
+  let r;
+  try{r=await api('perfil',{soloDatos:true})}
+  catch(e){if(destino.isConnected)destino.innerHTML='<div class="empty">'+esc(e.message)+'</div>';return}
+  if(!destino.isConnected)return;
   S.perfil=r;
   const li=(a)=>(a||[]).map(x=>'<div class="ins media"><span class="d" style="background:var(--ac)"></span><div><span style="color:var(--tx)">'+esc(x)+'</span></div></div>').join('');
   let h='<div class="card" style="margin:0 0 12px"><div class="mut" style="font-size:12px;text-transform:uppercase;letter-spacing:.04em">Tu perfil</div><div style="font-size:22px;font-weight:800;margin:2px 0 4px">'+esc(r.arquetipo.nombre)+'</div><div style="font-size:14.5px;line-height:1.45">'+esc(r.arquetipo.explicacion)+'</div>'+(r.arquetipo.reglas&&r.arquetipo.reglas.length?'<div class="bn" style="margin-top:8px">Por qué: '+r.arquetipo.reglas.map(esc).join(' · ')+'</div>':'')+(r.arquetipo.aviso?'<div class="bn">'+esc(r.arquetipo.aviso)+'</div>':'')+'</div>';
-  const n=r.narrativa;
-  if(n){
-    if(n.resumen)h+='<div style="font-size:14.5px;line-height:1.5;margin:0 0 10px">'+esc(n.resumen)+'</div>';
-    if(n.fortalezas&&n.fortalezas.length)h+='<div class="bn" style="margin:10px 0 2px">Fortalezas</div>'+li(n.fortalezas);
-    if(n.debilidades&&n.debilidades.length)h+='<div class="bn" style="margin:10px 0 2px">A mejorar</div>'+li(n.debilidades);
-    if(n.habitos&&n.habitos.length)h+='<div class="bn" style="margin:10px 0 2px">Hábitos que se observan</div>'+li(n.habitos);
-    if(n.siguiente_paso)h+='<div class="note" style="margin-top:10px"><b>Siguiente paso:</b> '+esc(n.siguiente_paso)+'</div>';
-  }else if(!r.iaDisponible)h+='<div class="note">Con la clave de IA (Más → Inteligencia artificial) el perfil además se redacta con tus fortalezas, debilidades y hábitos.</div>';
-  if(r.error)h+='<div class="note warn">La IA no respondió: '+esc(r.error)+'</div>';
+  h+=tarjetasComportamiento(r);
+  h+='<div id="pfProfundo"></div>';
+  if(r.iaDisponible&&r.mesesAnalizados>=2)h+='<button class="btn sec" id="pfP">Profundizar con IA</button>';
   if(r.indicadores&&r.indicadores.length){
-    h+='<div class="bn" style="margin:14px 0 2px">Indicadores ('+r.mesesAnalizados+' meses completos)</div>';
-    h+=r.indicadores.map((x,i)=>'<div class="ins '+(NV[x.nivel]||'')+' tap" data-ind="'+i+'"><span class="d"></span><div style="flex:1"><b>'+esc(x.titulo)+' · '+esc(String(x.valor))+'</b><span>'+esc(x.texto)+'</span><span class="mut" id="indF'+i+'" style="display:none;font-size:12px;margin-top:2px">Cómo se calcula: '+esc(x.formula)+'</span></div></div>').join('');
+    h+='<details><summary>Datos detrás del perfil · '+r.mesesAnalizados+' meses completos</summary>';
+    h+=r.indicadores.map((x,i)=>'<div class="ins '+(NV[x.nivel]||'')+' tap" data-ind="'+i+'"><span class="d"></span><div style="flex:1"><b>'+esc(x.titulo)+' · '+esc(String(x.valor))+'</b><span>'+esc(x.texto)+'</span><span class="mut" id="indF'+i+'" style="display:none;font-size:12px;margin-top:2px">Cómo se calcula: '+esc(x.formula)+'</span></div></div>').join('')+'</details>';
   }
   if(r.hallazgos&&r.hallazgos.length){
     h+='<div class="bn" style="margin:14px 0 2px">Descubrimientos para revisar</div>'+r.hallazgos.map(x=>'<div class="ins media"><span class="d"></span><div><span style="color:var(--tx)">'+esc(x.texto)+'</span></div></div>').join('')+'<div class="bn">Son señales para revisar, no prueba de error ni de fraude.</div>';
   }
   h+='<button class="btn" id="pfA" style="margin-top:14px">'+ic('message-circle')+' Preguntarle al analista</button><button class="btn sec" id="pfR">'+ic('refresh-cw')+' Actualizar perfil</button>';
-  if(r.generado)h+='<div class="bn">Redactado '+esc(String(r.generado).replace('T',' ').slice(0,16))+' · se guarda 6 horas.</div>';
-  $('#pfB').innerHTML=h;icons();
+  destino.innerHTML=h;icons();
+  bind('pfP',async e=>{
+    const boton=e.currentTarget, region=destino.querySelector('#pfProfundo');
+    boton.disabled=true;region.innerHTML=progreso('Interpretando patrones y contrastando explicaciones…');
+    try{
+      const resultado=await apiAnalisis('perfil',{forzar:!!forzar});
+      const n=resultado?.narrativa;
+      if(!n)throw new Error(resultado?.error||'No hay suficientes datos para profundizar.');
+      if(region.isConnected)region.innerHTML='<div class="card"><h3>'+esc(n.titulo||'Tu comportamiento con el dinero')+'</h3><p>'+esc(n.resumen||'')+'</p>'
+        +li(Array.isArray(n.habitos)?n.habitos:[]) + (n.siguiente_paso?'<p>'+esc(n.siguiente_paso)+'</p>':'')+'</div>';
+    }catch(x){if(region.isConnected)region.innerHTML='<div class="note warn">'+esc(x.message)+'</div>'}
+    finally{boton.disabled=false}
+  });
   document.querySelectorAll('[data-ind]').forEach(e=>e.onclick=()=>{const f=document.getElementById('indF'+e.dataset.ind);if(f)f.style.display=f.style.display==='none'?'block':'none'});
   bind('pfA',()=>sAsesor('Haz un diagnóstico completo de mis finanzas: fortalezas, debilidades y qué mejorar primero.'));
   bind('pfR',()=>sPerfil(true));
+}
+function tarjetasComportamiento(r){
+  const indicadores=Object.fromEntries((r.indicadores||[]).map(x=>[x.id,x]));
+  const leer=id=>parseFloat(String(indicadores[id]?.valor||'').replace(/^x/,'').replace(',','.'));
+  const bloques=[];
+  const post=leer('postcobro'), variacion=leer('estabilidad'), pequeños=leer('pequenos'), constancia=leer('constancia');
+  if(post>=1.5)bloques.push(['El cobro parece abrir una ventana de gasto',
+    'Tus compras variables se concentran en los días posteriores a un ingreso grande. Puede ser que esperes a tener saldo o que el cobro haga más fácil decidir una compra.',
+    'En el próximo cobro, anota qué compras ya planeabas. Al quinto día, compara esas compras con las que decidiste después.']);
+  if(pequeños>=10)bloques.push(['Las compras pequeñas son fáciles de subestimar',
+    'Muchas decisiones de bajo monto juntas tienen peso en tu mes. Es posible que cada compra te parezca razonable por sí sola y que el total sea difícil de anticipar.',
+    'Durante una semana, revisa esas compras como un solo grupo y elige cuáles sí te gustaría repetir.']);
+  if(variacion>50)bloques.push(['Puede que tomes decisiones con ingresos de un mes bueno',
+    'Tus ingresos cambian bastante entre meses. Una decisión que se siente cómoda después de un buen mes puede reducir tu margen cuando baja el ingreso.',
+    'Antes de incorporar un gasto fijo, simula si lo mantendrías en tu mes de menor ingreso.']);
+  if(constancia>=2&&constancia>=r.mesesAnalizados*.8)bloques.push(['Tu ahorro muestra constancia',
+    'Terminar varios meses con margen sugiere que ya tienes una forma de controlar tus gastos que se repite. Los movimientos por sí solos no indican si se debe a un plan o a que los compromisos son bajos.',
+    'Identifica una regla que ya sigas sin esfuerzo y anótala para repetirla en un mes con más presión.']);
+  if(!bloques.length)return '<p class="mut">Todavía faltan datos para distinguir un hábito frecuente de un caso aislado.</p>';
+  return bloques.map(([titulo,obs,prueba])=>'<div class="card"><h3>'+esc(titulo)+'</h3><p>'+esc(obs)+'</p><p><b>Para comprobarlo</b> '+esc(prueba)+'</p></div>').join('')
 }
 function hInsights(){
   return '<div class="card" id="cardIA"><h3>Recomendaciones<button class="chip" id="btnIAref">'+ic('sparkles')+' Analizar</button></h3><div id="iaBody"></div></div>';
@@ -750,10 +800,12 @@ function graficosResumen(){
 }
 async function cargarIA(forzar){
   const b=document.getElementById('iaBody');if(!b)return;
-  if(forzar)b.innerHTML='<div class="sk" style="height:60px;margin:0"></div>';
+  if(b.dataset.cargando)return;
+  b.dataset.cargando='1';
+  b.innerHTML=progreso('Preparando recomendaciones…');
   try{
-    const r=await api('recomendaciones',{forzar:!!forzar});
-    const cur=document.getElementById('iaBody');if(!cur)return;
+    const r=await apiAnalisis('recomendaciones',{forzar:!!forzar});
+    const cur=b;if(!cur.isConnected)return;
     let h='';
     if(r.ia&&r.ia.length)h+=r.ia.map(x=>'<div class="ins '+esc(x.prioridad||'')+'"><span class="d"></span><div><b>'+esc(x.titulo)+'</b><span>'+esc(x.texto)+'</span></div></div>').join('');
     if(r.reglas&&r.reglas.length)h+=(h?'<div class="bn" style="margin:10px 0 2px">Observaciones automáticas</div>':'')+r.reglas.map(x=>'<div class="ins '+({alerta:'alta',info:'media',ok:'baja'}[x.nivel]||'')+'"><span class="d"></span><div><b>'+esc(x.titulo)+'</b><span>'+esc(x.texto)+'</span></div></div>').join('');
@@ -761,7 +813,7 @@ async function cargarIA(forzar){
     if(!r.iaDisponible)h+='<div class="note">Falta la clave de IA en las propiedades del script.</div>';
     if(r.error)h+='<div class="note warn">La IA no respondió: '+esc(r.error)+'</div>';
     cur.innerHTML=h;
-  }catch(e){const cur=document.getElementById('iaBody');if(cur)cur.innerHTML='<div class="empty">No pude cargar las recomendaciones.</div>'}
+  }catch(e){if(b.isConnected)b.innerHTML='<div class="empty">'+esc(e.message)+'</div>'}finally{delete b.dataset.cargando}
 }
 function cambiarTema(){
   const el=document.documentElement;const nuevo=el.dataset.theme==='light'?'dark':'light';el.dataset.theme=nuevo;sv('fin_tema',nuevo);
@@ -1182,7 +1234,7 @@ async function sProyecto(id){
 }
 async function sAsignar(modo){
   modo=modo||S.asModo||'inversion';S.asModo=modo;
-  const b=abrirSheet('Asignar a un proyecto','<div class="sk"></div>',{full:true});
+  const b=abrirSheet('Asignar a un proyecto',progreso('Buscando movimientos sin proyecto…'),{full:true});
   const q={proyecto:'none',porPagina:200,orden:'fecha'};
   if(modo==='inversion')q.tipoExacto='Gasto Inversion';else if(modo==='ingresos')q.tipo='Ingresos';else q.tipo='Gastos';
   let r;try{r=await api('movimientos',q)}catch(e){if(e.message!=='auth')b.innerHTML='<div class="empty">'+esc(e.message)+'</div>';return}
@@ -1193,7 +1245,7 @@ async function sAsignar(modo){
   segBind('asM',v=>sAsignar(v));proyBind('asP');
   bind('asAll',()=>{const on=$('#asAll').checked;b.querySelectorAll('.asC').forEach(x=>x.checked=on)});
   bind('asOk',e=>{const ids=[...b.querySelectorAll('.asC:checked')].map(x=>x.value);if(!ids.length){toast('Marca al menos un movimiento.',true);return}const p=val('asP');if(!p||p==='__nuevo'){toast('Elige el proyecto.',true);return}
-    hacer(e.currentTarget,()=>api('asignarProyecto',{token:tok(),ids,proyecto:p}),'Asignados ✓').then(()=>sAsignar(modo)).catch(()=>{})});
+    hacer(e.currentTarget,()=>api('asignarProyecto',{token:tok(),ids,proyecto:p}),'Asignados ✓').then(async()=>{if(hOn())await H.trabajo;sAsignar(modo)}).catch(()=>{})});
 }
 
 function sExportar(){
@@ -1447,8 +1499,8 @@ function sAsesor0(pregunta){
   async function enviar(txt){
     txt=String(txt||'').trim();if(!txt||ocupado)return;ocupado=true;
     S.chat.push({rol:'user',texto:txt});$('#chI').value='';pintar();
-    L.insertAdjacentHTML('beforeend','<div id="chT" class="mut" style="margin:8px 4px">Analizando tus números…</div>');L.scrollTop=L.scrollHeight;
-    try{const r=await api('analista',{mensajes:S.chat.slice(-10)});S.chat.push({rol:'asesor',texto:r.respuesta||'Sin respuesta.',datos:(r.herramientas||[]).map(x=>x.nombre)})}
+    L.insertAdjacentHTML('beforeend',progreso('Analizando tus movimientos…'));L.scrollTop=L.scrollHeight;
+    try{const r=await apiAnalisis('analista',{mensajes:S.chat.slice(-10)});S.chat.push({rol:'asesor',texto:r.respuesta||'Sin respuesta.',datos:(r.herramientas||[]).map(x=>x.nombre)})}
     catch(e){if(e.message!=='auth')S.chat.push({rol:'asesor',texto:'No pude responder: '+e.message})}
     ocupado=false;pintar();
   }
@@ -1500,10 +1552,13 @@ function pintarMovs(){
   l.querySelectorAll('[data-cat]').forEach(x=>x.onclick=()=>sCategoria(x.dataset.cat,f.tipo==='Ingresos'?'Ingreso':'Gasto'));
   bind('movMas',()=>{f.pagina++;cargarMovs(false)});
 }
+let solicitudMovs=0;
 async function cargarMovs(reset){
+  const solicitud=++solicitudMovs;
   const f=S.mov;if(reset){f.pagina=1;f.items=[]}
   try{
     const r=await api('movimientos',{orden:f.orden,categoria:f.categoria,q:f.q,tipo:f.tipo,moneda:f.moneda,cuentaId:f.cuentaId,desde:f.desde,hasta:f.hasta,pagina:f.pagina});
+    if(solicitud!==solicitudMovs)return;
     f.items=f.items.concat(r.items);f.grupos=r.grupos;f.hayMas=r.hayMas;f.total=r.total;if(S.tab==='movs')pintarMovs();
   }catch(e){if(e.message!=='auth')toast(e.message,true)}
 }
@@ -1519,7 +1574,7 @@ function spark(t){
 function hIdeas(){
   const x=S.ideas;
   let h='<div class="card"><h3>Ideas del asesor<span><button class="chip" id="btnWl">Mi lista</button> <button class="chip on" id="btnIdeas">'+(x?'Actualizar':'Pedir ideas')+'</button></span></h3>';
-  if(S.ideasBusy)return h+'<div class="sk" style="height:80px"></div><div class="bn">Descargando precios y analizando… puede tardar unos segundos.</div></div>';
+  if(S.ideasBusy)return h+progreso('Descargando precios para el análisis…')+'</div>';
   if(!x)return h+'<div class="empty">Analizo rendimiento, tendencia y riesgo de un universo de acciones y ETF y te digo cuáles comprar, esperar o evitar.</div></div>';
   if(!x.tabla.length)return h+'<div class="note warn">'+esc(x.error||'No pude descargar precios de mercado.')+'</div>'+((x.fallidos||[]).length?'<div class="bn">Detalle: '+esc(x.fallidos.slice(0,3).map(f=>f.ticker+' → '+f.error).join(' · '))+'</div>':'')+'<button class="btn sec" id="btnIdeas2">Reintentar</button></div>';
   if(x.ia){h+='<div class="note">'+esc(x.ia.resumen)+'</div>'+x.ia.ideas.map(i=>'<div class="row2"><div class="ico '+(i.veredicto==='comprar'?'in':i.veredicto==='evitar'?'out':'tr')+'">'+ic(i.veredicto==='comprar'?'trending-up':i.veredicto==='evitar'?'trending-down':'clock')+'</div><div class="mid"><b>'+esc(i.ticker)+' · '+esc(i.veredicto)+'</b><small style="white-space:normal">'+esc(i.texto)+(i.riesgo?' Riesgo: '+esc(i.riesgo):'')+'</small></div></div>').join('')}
@@ -1539,24 +1594,48 @@ function formWatchlist(){
   api('watchlist',{}).then(l=>{const e=$('#wlT');if(e)e.value=(l||[]).join(', ')}).catch(()=>{});
   bind('wlOk',e=>hacer(e.currentTarget,()=>api('guardarWatchlist',{token:tok(),tickers:val('wlT')}),'Guardado ✓',false).then(()=>{cerrarSheet();pedirIdeas(true)}).catch(()=>{}));
 }
-let histProm=null;
-function cargarHistPort(){
-  if(histProm)return histProm;
+let histProm=null,histRango=null;
+function cargarHistPort(forzar){
   const r=S.invRango||'1M',k='fin_hp_'+r;
-  if(!S.invHist){try{const g=JSON.parse(localStorage.getItem(k)||'null');if(g&&g.puntos&&g.puntos.length){S.invHist=g;S.invHistViejo=true;if(S.tab==='inversiones'&&$('#phBox'))dibujarPort()}}catch(e){}}
-  S.invHistBusy=true;
-  let mine;mine=histProm=(async()=>{
-    try{const x=await api('historialPortafolio',{rango:r});if((S.invRango||'1M')!==r){if(histProm===mine)histProm=null;return}S.invHist=x;S.invHistViejo=false;if(!x.error&&x.puntos&&x.puntos.length){try{localStorage.setItem(k,JSON.stringify(x))}catch(e){}}}
-    catch(e){if(e.message==='auth'){if(histProm===mine)histProm=null;S.invHistBusy=false;return}if((S.invRango||'1M')!==r){if(histProm===mine)histProm=null;return}if(!(S.invHist&&S.invHistViejo))S.invHist={puntos:[],error:'No pude cargar el gráfico: '+e.message}}
-    S.invHistBusy=false;if(histProm===mine)histProm=null;
-    if(S.tab==='inversiones'&&!sheetOn()){if($('#phBox'))dibujarPort();else render()}
+  if(histProm&&histRango===r)return histProm;
+  let guardado=null;
+  try {
+    const g=JSON.parse(localStorage.getItem(k)||'null');
+    guardado=g?.datos||g;
+    if(guardado?.puntos?.length){
+      S.invHist=guardado;
+      const maxEdad=r==='1D'?90000:600000;
+      if(!forzar&&Date.now()-Number(g.fecha)<maxEdad){S.invHistBusy=false;return Promise.resolve()}
+    }
+  }catch(e){}
+  histRango=r;S.invHistBusy=true;
+  if($('#phBox'))dibujarPort();
+  const solicitud=(async()=>{
+    try {
+      const datos=await api('historialPortafolio',{rango:r});
+      if(datos.puntos?.length){
+        try{localStorage.setItem(k,JSON.stringify({fecha:Date.now(),datos}))}catch(e){}
+      }
+      if(histProm===solicitud&&(S.invRango||'1M')===r)S.invHist=datos.puntos?.length||!guardado?datos:guardado
+    }catch(e){
+      if(histProm===solicitud&&(S.invRango||'1M')===r&&!guardado)S.invHist={puntos:[],error:'No pude cargar el gráfico: '+e.message}
+    }finally{
+      if(histProm===solicitud){
+        histProm=null;S.invHistBusy=false;
+        if(S.tab==='inversiones'&&$('#phBox'))dibujarPort()
+      }
+    }
   })();
-  return histProm;
+  histProm=solicitud;
+  return solicitud
 }
 function dibujarPort(){
   const h=S.invHist,c=S.curInv||'USD',box=$('#phBox');if(!box)return;
-  const msg=(t,reintento)=>{box.innerHTML='<div class="empty" style="padding:24px 8px">'+esc(t)+(reintento?'<button class="btn sec" id="phRe" style="margin-top:10px">Reintentar</button>':'')+'</div>';$('#phV').textContent='';$('#phC').textContent='';bind('phRe',()=>{S.invHist=null;render();cargarHistPort()})};
-  if(!h){msg(S.invHistBusy?'Cargando gráfico…':'Aún sin datos',false);return}
+  const msg=(t,reintento)=>{box.innerHTML='<div class="empty" style="padding:24px 8px">'+esc(t)+(reintento?'<button class="btn sec" id="phRe" style="margin-top:10px">Reintentar</button>':'')+'</div>';$('#phV').textContent='';$('#phC').textContent='';bind('phRe',()=>{S.invHist=null;render();cargarHistPort(true)})};
+  if(!h){
+    const estado=$('#phEstado');if(estado)estado.innerHTML='';
+    if(S.invHistBusy)box.innerHTML=progreso('Cargando historial de Bolsa…');else msg('Aún sin datos',false);return
+  }
   const pts=h.puntos||[];
   if(h.error&&!pts.length){msg(h.error,true);return}
   if(pts.length<2){msg('Todavía no hay suficiente historial en este rango. Prueba con otro rango.',false);return}
@@ -1564,17 +1643,18 @@ function dibujarPort(){
   $('#phV').textContent=fm(conv(pts[pts.length-1][1],c),c);
   const pc=$('#phC');pc.textContent=(h.ganancia>=0?'+':'')+fm(conv(h.ganancia,c),c)+' ('+pct(h.cambioPct)+')';pc.className=sube?'pos':'neg';
   box.innerHTML='<canvas id="chPort"></canvas>';
+  const estado=$('#phEstado');if(estado)estado.innerHTML=S.invHistBusy?progreso('Actualizando el historial…'):'';
   try{chart('chPort',{type:'line',data:{labels:pts.map(x=>x[0]),datasets:[{data:pts.map(x=>conv(x[1],c)),borderColor:col,backgroundColor:col+'22',fill:true,pointRadius:0,tension:.25,borderWidth:2},{data:pts.map(x=>conv(x[2],c)),borderColor:css('--mut'),borderDash:[4,4],pointRadius:0,borderWidth:1.2,fill:false}]},options:{interaction:{intersect:false,mode:'index'},plugins:{legend:{display:false},tooltip:{callbacks:{title:t=>new Date(pts[t[0].dataIndex][0]).toLocaleString('es-PE',{day:'numeric',month:'short',year:'numeric'}),label:t=>(t.datasetIndex?' Invertido ':' Valor ')+fm(t.parsed.y,c)}}},scales:{x:{display:false},y:{grid:{color:css('--line')},ticks:{callback:v=>S.oculto?'':fn(v,0)}}}}})}catch(e){msg('No pude dibujar el gráfico: '+e.message,true)}
 }
 function vInversiones(){
   const v=S.inv,c=S.curInv||'USD';
   let h=cabecera('Inversiones',v&&v.ahora?'Actualizado '+fd(v.ahora,true):'Acciones','<button class="ib" id="btnInvRef">'+ic('refresh-cw')+'</button><button class="ib" id="btnInvNew">'+ic('plus')+'</button>');
-  if(!v)return h+'<div class="sk"></div><div class="sk"></div>';
+  if(!v)return h+progreso('Cargando tu cartera…');
   if(!v.posiciones.length&&!v.operaciones.length)return h+'<div class="card empty"><b>Aún no tienes acciones registradas</b>Registra una compra y empezaré a seguir su precio en tiempo real, tus ganancias y tus dividendos.<button class="btn" id="btnInvNew2">Registrar compra</button></div>';
   const dia=v.posiciones.reduce((s,p)=>s+aPEN(p.cambioDia,p.moneda),0);
   h+='<div class="hero"><div class="l">Valor de tus inversiones <button class="cur" id="btnCurInv">'+ic('repeat')+SYM[c]+' '+c+'</button></div><div class="big">'+fm(conv(v.valorPEN,c),c)+'</div>'
    +'<div class="row"><span>Ganancia total<b>'+(v.plPEN>=0?'+':'')+fm(conv(v.plPEN,c),c)+' ('+pct(v.plPctPEN)+')</b></span><span>Hoy<b>'+(dia>=0?'+':'')+fm(conv(dia,c),c)+'</b></span><span>Dividendos<b>'+fm(conv(v.dividendosPEN,c),c)+'</b></span></div></div>';
-  h+='<div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline"><b id="phV"></b><b id="phC"></b></div><div class="cv" id="phBox" style="margin:8px 0"><canvas id="chPort"></canvas></div><div class="seg" id="phR">'+['1D','1S','1M','6M','1A','5A'].map(r=>'<button data-v="'+r+'" class="'+(r===(S.invRango||'1M')?'on':'')+'">'+r+'</button>').join('')+'</div></div>';
+  h+='<div class="card"><div style="display:flex;justify-content:space-between;align-items:baseline"><b id="phV"></b><b id="phC"></b></div><div class="cv" id="phBox" style="margin:8px 0"><canvas id="chPort"></canvas></div><div id="phEstado"></div><div class="seg" id="phR">'+['1D','1S','1M','6M','1A','5A'].map(r=>'<button data-v="'+r+'" class="'+(r===(S.invRango||'1M')?'on':'')+'">'+r+'</button>').join('')+'</div></div>';
   if(v.sinCotizacion.length)h+='<div class="note warn">Sin precio de '+esc(v.sinCotizacion.join(', '))+'; uso tu costo promedio. Revisa el símbolo.</div>';
   if(S.divs&&S.divs.length)h+='<div class="card"><h3>Dividendos por registrar<span class="sub">'+S.divs.length+'</span></h3>'+S.divs.map((x,i)=>'<div class="row2"><div class="ico in">'+ic('badge-dollar-sign')+'</div><div class="mid"><b>'+esc(x.ticker)+'</b><small>Ex-dividendo '+fd(x.fechaEx)+' · '+x.acciones+' acc. × '+x.porAccion+'</small></div><div class="amt pos">+'+fm(x.total,x.moneda)+'</div><button class="chip on" data-dv="'+i+'">Registrar</button></div>').join('')+'<div class="bn" style="margin-top:8px">Son estimados según las acciones que tenías en la fecha ex-dividendo. Ajusta el monto si tu broker retuvo impuestos.</div></div>';
   if(v.posiciones.length){
@@ -1590,7 +1670,7 @@ function postInversiones(){
   bind('btnInvRef',()=>cargarInversiones(true));bind('btnInvNew',()=>formOperacion());bind('btnInvNew2',()=>formOperacion());
   bind('btnCurInv',()=>{S.curInv=MONEDAS[(MONEDAS.indexOf(S.curInv)+1)%3];sv('fin_cur_inv',S.curInv);render()});
   bind('btnIdeas',()=>pedirIdeas(true));bind('btnIdeas2',()=>pedirIdeas(true));bind('btnWl',formWatchlist);
-  segBind('phR',r=>{S.invRango=r;S.invHist=null;histProm=null;cargarHistPort();dibujarPort()});dibujarPort();
+  segBind('phR',r=>{S.invRango=r;S.invHist=null;cargarHistPort();dibujarPort()});dibujarPort();
   if(!v)return;
   document.querySelectorAll('[data-ps]').forEach(b=>b.onclick=()=>detalleAccion(v.posiciones[+b.dataset.ps]));
   document.querySelectorAll('[data-dv]').forEach(b=>b.onclick=()=>registrarDividendo(S.divs[+b.dataset.dv]));
@@ -1600,14 +1680,18 @@ function postInversiones(){
 let invBusy=false;
 async function cargarInversiones(forzar){
   if(invBusy)return;invBusy=true;
-  if(!S.invHist||forzar)cargarHistPort();
   try{
-    const [v,dv]=await Promise.all([api('inversiones',{refrescar:true}),api('dividendosSugeridos',{}).catch(()=>[])]);
+    if(!S.inv){
+      S.inv=await api1('inversiones',{refrescar:false});
+      if(S.tab==='inversiones'&&!sheetOn())render()
+    }
+    await cargarHistPort(forzar);
+    if(S.tab!=='inversiones')return;
+    const [v,dv]=await Promise.all([api('inversiones',{refrescar:!!forzar}),api('dividendosSugeridos',{}).catch(()=>[])]);
     S.inv=v;S.divs=dv;
-    if(!S.ideas&&!S.ideasBusy)pedirIdeas(false);
-    if(S.tab==='inversiones'&&!sheetOn())render();
-  }catch(e){if(e.message!=='auth'&&forzar)toast(e.message,true)}
-  invBusy=false;
+    if(S.tab==='inversiones'&&!sheetOn())render()
+  }catch(e){if(e.message!=='auth')toast(e.message,true)}
+  finally{invBusy=false}
 }
 setInterval(()=>{if(S.tab==='inversiones'&&!document.hidden&&!sheetOn()&&S.d)cargarInversiones(false)},60000);
 function formOperacion(pre){
@@ -2081,7 +2165,7 @@ async function construirPDF(r){
 }
 function sReportePDF(){
   const hoy=hoyISO().slice(0,7);
-  abrirSheet('Reportes en PDF','<div class="seg" id="rpT" style="margin-bottom:12px"><button data-v="mensual" class="on">Mes</button><button data-v="anual">Año</button></div><label style="margin-top:0" id="rpL">Mes</label><input id="rpM" type="month" value="'+hoy+'"><button class="btn" id="rpOk">Generar PDF</button><div class="bn">Se guarda en tu teléfono o lo compartes por WhatsApp, correo o Drive.</div>');
+  abrirSheet('Reportes en PDF','<div class="seg" id="rpT" style="margin-bottom:12px"><button data-v="mensual" class="on">Mes</button><button data-v="anual">Año</button></div><label style="margin-top:0" id="rpL">Mes</label><input id="rpM" type="month" value="'+hoy+'"><button class="btn" id="rpOk">Generar PDF</button><div class="bn">Se guarda en tu teléfono o lo compartes por WhatsApp, correo o Drive.</div>'+(hOn()?'<div class="note">Si el envío mensual está activo en tu hoja, el PDF del mes anterior llega por Telegram al inicio del mes.</div>':''));
   let tipo='mensual';
   segBind('rpT',v=>{tipo=v;$('#rpL').textContent=v==='anual'?'Año':'Mes';$('#rpM').type=v==='anual'?'number':'month';$('#rpM').value=v==='anual'?hoy.slice(0,4):hoy});
   bind('rpOk',e=>hacer(e.currentTarget,async()=>{
