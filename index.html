@@ -872,7 +872,7 @@ async function formDividir(m){
 }
 function formMov(modo,pre){
   const d=S.d,aj=d.ajustes;
-  let clase=modo==='ingreso'?'ingreso':'gasto',moneda='PEN',medio=null,T=tok(),tipoInt='Mensual';
+  let clase=modo==='ingreso'?'ingreso':'gasto',moneda=pre?.moneda||'PEN',medio=null,T=tok(),tipoInt='Mensual';
   const medioDef=()=>clase==='gasto'?aj.medioGasto[moneda]:aj.medioIngreso[moneda];
   medio=(pre&&pre.medio)||medioDef();
   const tjs=d.tarjetas||[];let tjId=pre&&pre.tarjetaId||((tjs.find(x=>x.principal)||tjs[0]||{}).id);
@@ -921,6 +921,7 @@ function formMov(modo,pre){
       const sel=tjs.find(x=>String(x.id)===String(tjId))||tjs[0];
       if(!sel){bc.innerHTML='<div class="note warn">Aún no tienes tarjetas. Créala desde Cuentas.</div>'}
       else{
+        tjId=sel.id;
         bc.innerHTML=(tjs.length>1?'<label>Tarjeta</label><select id="mTj">'+tjs.map(x=>'<option value="'+esc(x.id)+'"'+(String(x.id)===String(sel.id)?' selected':'')+'>'+esc(x.banco)+'</option>').join('')+'</select>':'')
           +'<div class="note" id="tjNota"></div>';notaTj();
         const ms=document.getElementById('mTj');if(ms)ms.onchange=()=>{tjId=ms.value;dyn()};
@@ -988,6 +989,7 @@ function formMov(modo,pre){
   if(modo==='programar'){const m=new Date(Date.now()+864e5);const p=n=>String(n).padStart(2,'0');$('#mFecha').value=m.getFullYear()+'-'+p(m.getMonth()+1)+'-'+p(m.getDate())+'T09:00'}
   bind('mOk',e=>{
     if(!(Number(String(val('mMonto')).replace(',','.'))>0)){toast('Escribe un monto.',true);return}
+    if(medio==='Tarjeta'&&!tjs.some(t=>String(t.id)===String(tjId))){toast('Elige una tarjeta de crédito.',true);return}
     const cuentaId=medio==='Tarjeta'?undefined:val('mCuenta');
     if(medio!=='Tarjeta'&&!cuentaId){toast('Elige la cuenta.',true);return}
     const prog=chk('mProg');const conCuotas=clase==='gasto'&&medio==='Tarjeta'&&!prog;
@@ -1003,7 +1005,8 @@ function formMov(modo,pre){
     const operacion=nombreOtro?'compraParaOtro':(dividir?'registrarDividido':'registrar');
     if(hOn()&&!rec){
       const descripcion=dividir?'Gasto dividido':nombreOtro?'Compra para '+nombreOtro:'';
-      hGuardarFormulario(operacion,datos,Object.assign({},datos,{descripcion:datos.descripcion||descripcion}));
+      hGuardarFormulario(operacion,datos,Object.assign({},datos,{descripcion:datos.descripcion||descripcion}),
+        pre?.volverTarjeta&&medio==='Tarjeta'&&!prog?()=>detalleTarjeta(tjId):null);
       return
     }
     hacer(e.currentTarget,async()=>{const r=await api(operacion,datos);
@@ -1363,25 +1366,30 @@ async function detalleCuenta(id){
 
 
 /* ================= tarjeta ================= */
-async function detalleTarjeta(id){
-  const b=abrirSheet('Tarjeta de crédito','<div class="sk" style="height:140px"></div>');
+function detalleTarjeta(id){
+  const b=abrirSheet('Tarjeta de crédito',hPanelEnvios(id)+'<div class="sk" style="height:140px"></div>');
+  b.dataset.tarjetaDetalle=String(id);
+  return pintarDetalleTarjeta(b,id)
+}
+async function pintarDetalleTarjeta(b,id){
   let t;
-  try{t=await api('tarjeta',{id})}catch(e){b.innerHTML='<div class="empty">'+esc(e.message)+'</div>';return}
+  try{t=await api('tarjeta',{id})}catch(e){if(b.isConnected)b.innerHTML=hPanelEnvios(id)+'<div class="empty">'+esc(e.message)+'</div>';return}
+  if(!b.isConnected)return;
   const m=t.moneda,L=t.lineas[0];
   const lineasExtra=t.lineas.length>1?t.lineas.slice(1).map(l=>'<div class="row2"><div class="mid"><b>Línea en '+l.moneda+'</b><small>'+(l.linea>0?'Usada '+fm(l.usada,l.moneda)+' de '+fm(l.linea,l.moneda):'Usada '+fm(l.usada,l.moneda)+' · sin línea')+'</small>'+tjBar(l)+'</div><div class="amt">'+(l.linea>0?fm(l.disponible,l.moneda)+'<small>disponible</small>':'')+'</div></div>').join(''):'';
   const otras=L.compartida&&L.otras&&L.otras.length?'<div class="note">Incluye consumos en otra moneda: '+L.otras.map(o=>fm(o.monto,o.moneda)+' (≈ '+fm(o.equivalente,m)+')').join(' · ')+'</div>':'';
   b.innerHTML='<div style="border-radius:20px;padding:18px;margin-bottom:14px;color:#fff;background:linear-gradient(135deg,'+esc(t.color||'#4f8cff')+',#1c1c1e)"><div style="display:flex;justify-content:space-between;opacity:.85;font-size:13px"><span>'+esc(t.banco)+'</span><span>Tarjeta de crédito</span></div><div style="opacity:.8;font-size:13px;margin-top:18px">'+(t.linea>0?'Línea disponible':'Consumos')+'</div><div style="font-size:32px;font-weight:800;letter-spacing:-1px">'+(t.linea>0?fm(L.disponible,m):fm(L.usada,m))+'</div><div style="display:flex;justify-content:space-between;font-size:13px;opacity:.85;margin-top:6px"><span>Usado '+fm(L.usada,m)+'</span><span>'+(t.linea>0?'Línea '+fm(t.linea,m):'sin línea')+'</span></div>'+(t.linea>0?'<div class="bar" style="margin-top:8px;background:rgba(255,255,255,.25)"><i style="width:'+Math.min(100,L.utilizacion)+'%;background:#fff"></i></div>':'')+'<div style="font-size:12px;opacity:.8;margin-top:10px">Cierra el día '+t.cierre+' · se paga el día '+t.cobro+' del mes siguiente</div></div>'
-   +otras+lineasExtra
+   +hPanelEnvios(id)+otras+lineasExtra
    +'<div class="two"><button class="btn" id="tjG" style="margin-top:0">'+ic('shopping-bag')+' Gasto con tarjeta</button><button class="btn sec" id="tjC" style="margin-top:0">'+ic('settings-2')+' Configurar</button></div>'
    +'<button class="btn sec" id="tjA">'+ic('message-circle')+' Preguntar al asesor</button>'
    +(t.estados.length?'<div class="bn" style="margin:16px 0 4px">Estados de cuenta</div>'+t.estados.map((e,i)=>'<div class="row2"><div class="ico">'+ic('calendar')+'</div><div class="mid"><b>Cobro '+fd(e.fechaCobro)+'</b><small>'+e.consumos+' mov. · '+e.moneda+(e.cerrado?'':' · acumulando')+'</small></div><div class="amt">'+fm(e.total,e.moneda)+'</div>'+'<button class="chip on" data-pe="'+i+'">'+(e.cerrado?'Pagar':'Pagar antes')+'</button>'+'</div>').join(''):'')
    +((t.cuotas||[]).length?'<div class="bn" style="margin:16px 0 4px">Cuotas vigentes</div>'+t.cuotas.map(c=>'<div class="row2"><div class="ico">'+ic('layers')+'</div><div class="mid"><b>'+esc(c.descripcion)+'</b><small>Faltan '+c.restantes+' de '+c.total+' · próxima '+fd(c.proxima)+'</small></div><div class="amt">'+fm(c.capitalPendiente,c.moneda)+'<small>pendiente</small></div></div>').join(''):'')
    +'<div class="bn" style="margin:16px 0 4px">Consejos</div>'+(t.consejos||[]).map(c=>'<div class="note'+(c.nivel==='alerta'?' warn':'')+'"><b style="color:var(--tx)">'+esc(c.titulo)+'</b><br>'+esc(c.texto)+'</div>').join('')
-   +'<div class="bn" style="margin:16px 0 4px">Movimientos de la tarjeta</div>'+((t.movimientos||[]).length?t.movimientos.map(filaMov).join(''):'<div class="empty">Sin consumos.</div>');
+   +'<div class="bn" style="margin:16px 0 4px">Movimientos de la tarjeta</div>'+((t.movimientos||[]).length?t.movimientos.map(filaMov).join(''):'<div class="empty">Aún no hay consumos confirmados.</div>');
   b.querySelectorAll('[data-mv]').forEach(x=>x.onclick=()=>detalleMov(x.dataset.mv));
   b.querySelectorAll('[data-pe]').forEach(x=>x.onclick=()=>formPagarTarjeta(Object.assign({tarjetaId:t.id,banco:t.banco},t.estados[+x.dataset.pe])));
   bind('tjC',()=>formTarjeta(t));
-  bind('tjG',()=>formMov('gasto',{medio:'Tarjeta',tarjetaId:t.id}));
+  bind('tjG',()=>formMov('gasto',{medio:'Tarjeta',tarjetaId:t.id,moneda:t.moneda,volverTarjeta:true}));
   bind('tjA',()=>{cerrarSheet(true);sAsesor('Analiza el uso de mi tarjeta '+t.banco+' y dime qué debo corregir.')});
   icons();
 }
@@ -2159,9 +2167,9 @@ function hEnvios(){
   return cola
 }
 function hGuardarEnvios(cola){localStorage.setItem('hEnvios',JSON.stringify(cola))}
-function hGuardarFormulario(nombre,datos,vista){
+function hGuardarFormulario(nombre,datos,vista,alGuardar){
   try{hGuardarMovimiento(datos,nombre,vista)}catch(e){toast('No se pudo guardar en este dispositivo: '+e.message,true);return}
-  cerrarSheet();
+  if(alGuardar)alGuardar();else cerrarSheet();
   toast('Guardado en este dispositivo · Pendiente de envío');
   hProgramarEnvio()
 }
@@ -2182,12 +2190,20 @@ function hContenidoEnvios(cola){
       +(revisar?'<button class="chip" data-h-revisar="'+esc(x.datos.token)+'">Revisar</button>':'')+'</div>'
   }).join('')+'</div>'
 }
-function hPanelEnvios(){
-  return '<div data-h-envios>'+(hOn()?hContenidoEnvios(hEnvios()):'')+'</div>'
+function hEnviosParaTarjeta(cola,id){
+  if(id==null)return cola;
+  return cola.filter(x=>x.datos.medio==='Tarjeta'&&!x.datos.programar&&String(x.datos.tarjetaId)===String(id))
+}
+function hPanelEnvios(tarjetaId){
+  const filtro=tarjetaId==null?'':' data-h-tarjeta="'+esc(tarjetaId)+'"';
+  return '<div data-h-envios'+filtro+'>'+(hOn()?hContenidoEnvios(hEnviosParaTarjeta(hEnvios(),tarjetaId)):'')+'</div>'
 }
 function hPintarEnvios(){
-  const html=hOn()?hContenidoEnvios(hEnvios()):'';
-  document.querySelectorAll('[data-h-envios]').forEach(panel=>{if(panel.innerHTML!==html)panel.innerHTML=html})
+  const cola=hOn()?hEnvios():[];
+  document.querySelectorAll('[data-h-envios]').forEach(panel=>{
+    const html=hContenidoEnvios(hEnviosParaTarjeta(cola,panel.dataset.hTarjeta));
+    if(panel.innerHTML!==html)panel.innerHTML=html
+  })
 }
 function hCambiarEnvio(token,cambios){
   hGuardarEnvios(hEnvios().map(x=>x.datos.token===token?Object.assign({},x,cambios):x));
@@ -2342,10 +2358,13 @@ function hSincronizar(manual){
       await hEnviarMovimientos();
       await hEnviarPendientes();
       const enviados=new Set(hEnvios().filter(x=>x.estado==='enviado').map(x=>x.datos.token));
-      if(manual||H.refrescar||enviados.size||!sheetOn()){
+      const detalle=$('#shb[data-tarjeta-detalle]');
+      if(manual||H.refrescar||enviados.size||detalle||!sheetOn()){
         const cambio=await hTraer(!!manual);
         if(enviados.size)hGuardarEnvios(hEnvios().filter(x=>!enviados.has(x.datos.token)));
         if(cambio&&S.d)await cargar(true);
+        const tarjetaAbierta=$('#shb[data-tarjeta-detalle]');
+        if(cambio&&tarjetaAbierta)await pintarDetalleTarjeta(tarjetaAbierta,tarjetaAbierta.dataset.tarjetaDetalle);
         hPintarEnvios();
         H.refrescar=false
       }

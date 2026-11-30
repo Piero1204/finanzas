@@ -99,6 +99,7 @@ const ops = {
     }
     const props = self.__store.props;
     restaurar(a.json);
+    self.invalidarTarjetas_();
     self.__store.props = props;
     delete props.ESTRUCTURA_VERSION;
     return true;
