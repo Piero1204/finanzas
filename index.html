@@ -2104,7 +2104,7 @@ function bolsaOn(){return !!(window.APP_CONFIG&&APP_CONFIG.PROXY_URL)||hOn()}
 
 /* ================= MODO HOJA =================
    La hoja asigna los IDs y confirma las escrituras. El teléfono conserva los datos para consulta sin conexión. */
-const H={trabajo:Promise.resolve(),automatico:false,version:''};
+const H={trabajo:Promise.resolve(),automatico:false,version:'',refrescar:false};
 function hEnSerie(fn){
   const trabajo=H.trabajo.then(fn);
   H.trabajo=trabajo.catch(()=>{});
@@ -2201,8 +2201,8 @@ function hEscribir(nombre,args){
       throw e
     }
     H.version='';
-    try{await hTraer(true);hLimpiarError();if(S.d)await cargar(true)}
-    catch(e){hError(e);toast('La hoja guardó el cambio. Falta actualizar los datos de este dispositivo.',true)}
+    H.refrescar=true;
+    hSincronizar();
     return resultado
   })
 }
@@ -2213,8 +2213,9 @@ function hSincronizar(manual){
     if(!hOn())return;
     try{
       await hEnviarPendientes();
-      if(manual||!sheetOn()){
-        if(await hTraer(!!manual)&&S.d)await cargar(true)
+      if(manual||H.refrescar||!sheetOn()){
+        if(await hTraer(!!manual)&&S.d)await cargar(true);
+        H.refrescar=false
       }
       hLimpiarError()
     }catch(e){hError(e);if(manual)toast(e.message,true)}
