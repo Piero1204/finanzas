@@ -709,8 +709,11 @@ function filaMov(m){
   const cls=tr?'tr':ing?'in':'out';
   const ico=tr?(m.tipo==='Ajuste'?'sliders-horizontal':'arrow-right-left'):ing?'arrow-down-left':catIcon(m.categoria);
   const signo=tr?(m.monto<0?'-':'+'):(ing?'+':'-');
-  const a=Math.abs(m.monto);
-  return '<div class="row2 tap" data-mv="'+esc(m.id)+'"><div class="ico '+cls+'">'+ic(ico)+'</div><div class="mid"><b>'+esc(m.descripcion||m.categoria||m.tipo)+'</b><small>'+esc(m.categoria||m.tipo)+(m.cuenta?' · '+esc(m.cuenta):'')+' · '+fd(m.fecha,true)+'</small></div><div class="amt '+(tr?'':ing?'pos':'')+'">'+signo+fm(a,m.moneda)+'</div></div>';
+  const a=Math.abs(m.totalDividido??m.monto);
+  const division=m.totalDividido!=null?' · Tu parte: '+fm(Math.abs(m.monto),m.moneda):'';
+  const contable=m.cargoDeDivision!=null?' · Incluido en el gasto #'+m.cargoDeDivision:'';
+  const mostrarMonto=m.cargoDeDivision==null||(S.tab==='movs'&&S.mov.tipo==='Transferencias');
+  return '<div class="row2 tap" data-mv="'+esc(m.id)+'"><div class="ico '+cls+'">'+ic(ico)+'</div><div class="mid"><b>'+esc(m.descripcion||m.categoria||m.tipo)+'</b><small>'+esc(m.categoria||m.tipo)+(m.cuenta?' · '+esc(m.cuenta):'')+' · '+fd(m.fecha,true)+esc(division+contable)+'</small></div>'+(mostrarMonto?'<div class="amt '+(tr?'':ing?'pos':'')+'">'+signo+fm(a,m.moneda)+'</div>':'')+'</div>';
 }
 function hRecientes(){
   const r=S.d.recientes;
@@ -788,8 +791,24 @@ function cobroTj(f,t){const mc=f.getDate()>t.cierre?f.getMonth()+1:f.getMonth(),
 const r2=x=>Math.round((Number(x)+Number.EPSILON)*100)/100;
 const nm=x=>Number(String(x==null?'':x).replace(',','.'))||0;
 /* Panel reutilizable: personas con nombre (y % o monto si no es en partes iguales). Cada recuadro trae su "+ Agregar persona". */
+function textoPersona(p){
+  const saldos=MONEDAS.filter(m=>Number(p.debe?.[m])>0).map(m=>fm(p.debe[m],m));
+  return p.nombre+(saldos.length?' · Te debe '+saldos.join(' / '):'')
+}
+async function personasParaGasto(){
+  try{
+    const lista=await api('personas',{});
+    if(Array.isArray(lista)&&lista.length)return lista
+  }catch(e){if(e.message==='auth')throw e}
+  if(hOn()&&navigator.onLine){
+    const lista=await hLlamar('personas',{});
+    if(Array.isArray(lista))return lista
+  }
+  return []
+}
 function dividirUI(box,cfg){
-  const st={modo:'igual',filas:[{nombre:'',v:''}]};
+  const st={modo:'igual',filas:[{nombre:'',v:'',seleccion:''}]};
+  let personas=cfg.personas||[];
   const calc=()=>{
     const T=cfg.total(),n=st.filas.length;let montos;
     if(st.modo==='igual'){const base=Math.floor(T/(n+1)*100+1e-9)/100;montos=st.filas.map(()=>base)}
@@ -809,8 +828,9 @@ function dividirUI(box,cfg){
   const pintar=()=>{
     const m=cfg.moneda();
     box.innerHTML='<div class="card" style="background:var(--card);padding:12px 14px;margin:8px 0"><label style="margin-top:0">¿Cómo se divide?</label>'+segHtml('dvMo',[['igual','Partes iguales'],['porcentaje','Por %'],['monto','Monto exacto']],st.modo)
-      +'<datalist id="dvLista">'+(cfg.personas||[]).map(x=>'<option value="'+esc(x.nombre)+'">').join('')+'</datalist>'
-      +st.filas.map((f,i)=>'<div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(128,128,128,.25)"><div style="display:flex;gap:8px;align-items:center"><input id="dvN'+i+'" list="dvLista" placeholder="Nombre de la persona" value="'+esc(f.nombre)+'" autocomplete="off" style="flex:1;margin:0">'
+      +st.filas.map((f,i)=>'<div style="margin-top:12px;padding-top:10px;border-top:1px solid rgba(128,128,128,.25)"><label for="dvP'+i+'">Persona '+(i+1)+'</label>'
+        +'<select id="dvP'+i+'">'+opts([['','Selecciona una persona'],...personas.map(p=>[p.nombre,textoPersona(p)]),['__nuevo','Agregar otra persona']],f.seleccion)+'</select>'
+        +'<div style="display:flex;gap:8px;align-items:center;margin-top:6px"><input id="dvN'+i+'" '+(f.seleccion==='__nuevo'?'':'class="hide" ')+'placeholder="Nombre de la persona" value="'+esc(f.nombre)+'" autocomplete="off" style="flex:1;margin:0">'
         +(st.modo==='igual'?'':'<input id="dvV'+i+'" inputmode="decimal" placeholder="'+(st.modo==='porcentaje'?'%':esc(m))+'" value="'+esc(f.v)+'" style="width:88px;margin:0">')
         +(st.filas.length>1?'<button type="button" class="ib" data-q="'+i+'" aria-label="Quitar persona">'+ic('x')+'</button>':'')+'</div>'
         +'<div class="bn" id="dvM'+i+'" style="margin:6px 0 0"></div>'
@@ -819,13 +839,23 @@ function dividirUI(box,cfg){
     icons();
     segBind('dvMo',v=>{st.modo=v;pintar()});
     box.querySelectorAll('[data-q]').forEach(b=>b.onclick=()=>{st.filas.splice(+b.dataset.q,1);pintar()});
-    box.querySelectorAll('[data-a]').forEach(a=>a.onclick=()=>{const k=+a.dataset.a+1;st.filas.splice(k,0,{nombre:'',v:''});pintar();const x=box.querySelector('#dvN'+k);if(x)x.focus()});
-    st.filas.forEach((f,i)=>{const a=box.querySelector('#dvN'+i),b=box.querySelector('#dvV'+i);if(a)a.oninput=()=>{f.nombre=a.value};if(b)b.oninput=()=>{f.v=b.value;resumen()}});
+    box.querySelectorAll('[data-a]').forEach(a=>a.onclick=()=>{const k=+a.dataset.a+1;st.filas.splice(k,0,{nombre:'',v:'',seleccion:''});pintar();const x=box.querySelector('#dvP'+k);if(x)x.focus()});
+    st.filas.forEach((f,i)=>{
+      const a=box.querySelector('#dvN'+i),b=box.querySelector('#dvV'+i),p=box.querySelector('#dvP'+i);
+      p.onchange=()=>{
+        f.seleccion=p.value;
+        f.nombre=p.value==='__nuevo'?'':p.value;
+        a.value=f.nombre;a.classList.toggle('hide',f.seleccion!=='__nuevo');
+        if(f.seleccion==='__nuevo')a.focus()
+      };
+      a.oninput=()=>{f.nombre=a.value};if(b)b.oninput=()=>{f.v=b.value;resumen()}
+    });
     resumen();
   };
   pintar();
   return {
     refrescar:resumen,
+    actualizarPersonas(lista){personas=lista;pintar()},
     leer(){
       const personas=st.filas.map(f=>({nombre:String(f.nombre||'').trim(),pct:st.modo==='porcentaje'?f.v:undefined,monto:st.modo==='monto'?f.v:undefined}));
       if(personas.some(p=>!p.nombre))throw new Error('Escribe el nombre de cada persona.');
@@ -837,12 +867,12 @@ function dividirUI(box,cfg){
   };
 }
 async function formDividir(m){
-  let personas=[];try{personas=await api('personas',{})}catch(e){}
+  let personas=[];try{personas=await personasParaGasto()}catch(e){if(e.message!=='auth')toast('No se pudo cargar la lista de personas.',true)}
   abrirSheet('Dividir gasto','<div class="note">Pagaste <b style="color:var(--tx)">'+fm(m.monto,m.moneda)+'</b> por «'+esc(m.descripcion)+'». Tu parte sigue siendo gasto tuyo; lo de los demás pasa a Deudas como "por cobrar".</div><div id="dvBox"></div><div class="btns"><button class="btn sec" id="dvBack">Cancelar</button><button class="btn" id="dvOk">Dividir</button></div>');
   const pn=dividirUI($('#dvBox'),{total:()=>m.monto,moneda:()=>m.moneda,personas:personas});
   bind('dvBack',()=>detalleMov(m.id));
   bind('dvOk',e=>{let d;try{d=pn.leer()}catch(x){toast(x.message,true);return}
-    hacer(e.currentTarget,()=>api('registrarDivision',{token:tok(),id:m.id,modo:d.modo,personas:d.personas}),'Gasto dividido ✓').then(()=>{if(S.tab==='movs')cargarMovs(true);detalleMov(m.id)}).catch(()=>{});
+    hacer(e.currentTarget,()=>api('registrarDivision',{token:tok(),id:m.id,modo:d.modo,personas:d.personas}),'Gasto dividido ✓').then(async()=>{if(hOn())await H.trabajo;if(S.tab==='movs')cargarMovs(true);detalleMov(m.id)}).catch(()=>{});
   });
 }
 function formMov(modo,pre){
@@ -922,7 +952,7 @@ function formMov(modo,pre){
     bx.classList.remove('hide');$('#mOtroL').textContent='– Quitar "para otra persona"';
     const prev=document.getElementById('oPer')?val('oPer'):'';const prevN=document.getElementById('oNom')?val('oNom'):'';
     const lista=personas||[];
-    bx.innerHTML='<div class="card" style="background:var(--card);padding:12px 14px;margin:8px 0"><label style="margin-top:0">¿Para quién fue?</label><select id="oPer">'+lista.map(x=>'<option value="'+esc(x.nombre)+'">'+esc(x.nombre)+(x.debe.PEN+x.debe.USD+x.debe.EUR>0?' · te debe':'')+'</option>').join('')+'<option value="__nuevo">Otra persona…</option></select>'
+    bx.innerHTML='<div class="card" style="background:var(--card);padding:12px 14px;margin:8px 0"><label style="margin-top:0">¿Para quién fue?</label><select id="oPer">'+lista.map(x=>'<option value="'+esc(x.nombre)+'">'+esc(textoPersona(x))+'</option>').join('')+'<option value="__nuevo">Otra persona…</option></select>'
       +'<div id="oNomBox" class="hide"><input id="oNom" placeholder="Nombre" autocomplete="off" style="margin-top:8px"></div>'
       +'<label>¿Te lo devuelve?</label>'+segHtml('sgOtro',[['devuelve','Me lo devuelve'],['regalo','Es un regalo']],modoOtro)
       +'<div class="note" id="oNota"></div></div>';
@@ -932,14 +962,14 @@ function formMov(modo,pre){
   };
   let dividir=null;
   const quitarDiv=()=>{dividir=null;const b=$('#boxDiv');if(b){b.classList.add('hide');b.innerHTML=''}const l=$('#mDivL');if(l)l.textContent='+ Dividir gasto'};
-  $('#mOtroL').onclick=async()=>{otro=!otro;if(otro)quitarDiv();pintarOtro();if(otro&&!personas){try{personas=await conTiempo(api('personas',{}),8000,'x')}catch(e){personas=[]}if(otro)pintarOtro()}};
+  $('#mOtroL').onclick=async()=>{otro=!otro;if(otro)quitarDiv();pintarOtro();if(otro&&!personas){try{personas=await personasParaGasto()}catch(e){personas=[]}if(otro)pintarOtro()}};
   $('#mDivL').onclick=async()=>{
     if(dividir){quitarDiv();return}
     if(otro){otro=false;pintarOtro()}
     $('#boxDiv').classList.remove('hide');$('#mDivL').textContent='– Quitar "dividir gasto"';
     const cfgD={total:()=>nm(val('mMonto')),moneda:()=>moneda,personas:personas||[]};
     dividir=dividirUI($('#boxDiv'),cfgD);
-    if(!personas){try{personas=await conTiempo(api('personas',{}),8000,'x')}catch(e){personas=[]}const dl=document.getElementById('dvLista');if(dl&&dividir)dl.innerHTML=personas.map(x=>'<option value="'+esc(x.nombre)+'">').join('')}
+    if(!personas){try{personas=await personasParaGasto()}catch(e){personas=[]}if(dividir)dividir.actualizarPersonas(personas)}
   };
   let proyId=pre&&pre.proyecto!==undefined?String(pre.proyecto):'';
   const proy=()=>{
@@ -1054,11 +1084,11 @@ async function detalleMov(id){
     if(m.efectiva&&m.efectiva!==String(m.fecha).slice(0,10))filas.splice(1,0,['Se descuenta el',fd(m.efectiva)]);
     const notasVis=String(m.notas||'').replace(/(\s·\s)?Dividido #\w+ \(total [\d.]+\)/,'').trim();
     if(notasVis)filas.push(['Notas',notasVis]);
-    let h='<div style="text-align:center;padding:6px 0 10px"><div class="ico '+(tr?'tr':ing?'in':'out')+'" style="margin:0 auto 10px;width:56px;height:56px;border-radius:18px">'+ic(tr?'arrow-right-left':ing?'arrow-down-left':catIcon(m.categoria))+'</div><div style="font-size:34px;font-weight:800;letter-spacing:-1px" class="'+(tr?'':ing?'pos':'')+'">'+(tr?(m.monto<0?'-':'+'):ing?'+':'-')+fm(Math.abs(m.monto),m.moneda)+'</div><div class="mut">'+esc(m.descripcion)+'</div></div>';
+    let h='<div style="text-align:center;padding:6px 0 10px"><div class="ico '+(tr?'tr':ing?'in':'out')+'" style="margin:0 auto 10px;width:56px;height:56px;border-radius:18px">'+ic(tr?'arrow-right-left':ing?'arrow-down-left':catIcon(m.categoria))+'</div><div style="font-size:34px;font-weight:800;letter-spacing:-1px" class="'+(tr?'':ing?'pos':'')+'">'+(tr?(m.monto<0?'-':'+'):ing?'+':'-')+fm(Math.abs(m.division?.total??m.monto),m.moneda)+'</div><div class="mut">'+esc(m.descripcion)+'</div></div>';
     if(m.programado)h+='<div class="note '+(m.programado.diasDiferencia>0?'warn':'')+'"><b style="color:var(--tx)">Movimiento programado.</b> Estaba para el '+fd(m.programado.fechaProgramada)+'. '+esc(m.programado.texto)+'</div>';
     if(m.tarjeta)h+='<div class="note">Tarjeta de crédito · '+(m.tarjeta.estado==='Pagado'?'ya pagado':'pendiente de pago')+'. Cierre '+fd(m.tarjeta.cierre)+' · cobro '+fd(m.tarjeta.cobro)+'.</div>';
     if(m.aviso)h+='<div class="note">'+esc(m.aviso)+'</div>';
-    if(m.division){const dv=m.division;h+='<div class="card" style="background:var(--card);padding:12px 14px;margin:10px 0"><b style="color:var(--tx)">Gasto dividido</b><div class="bn" style="margin:4px 0 6px">Pagaste '+fm(dv.total,m.moneda)+' en total · tu parte '+fm(dv.yo,m.moneda)+'</div>'+dv.personas.map(p=>'<div class="row2"><div class="mid"><b>'+esc(p.nombre)+'</b><small>'+(p.estado==='Pagado'?'Ya te pagó':p.saldo<p.monto?'Aún falta cobrar '+fm(p.saldo,m.moneda):'Te debe')+'</small></div><div class="amt">'+fm(p.monto,m.moneda)+'</div></div>').join('')+'<button class="btn sec" id="dmDX" style="margin-top:10px">Deshacer división</button></div>'}
+    if(m.division){const dv=m.division;h+='<div class="card" style="background:var(--card);padding:12px 14px;margin:10px 0"><b style="color:var(--tx)">Gasto dividido</b><div class="bn" style="margin:4px 0 6px">Pagaste '+fm(dv.total,m.moneda)+' en total · tu parte '+fm(dv.yo,m.moneda)+'</div>'+dv.personas.map(p=>'<div class="row2"><div class="mid"><b>'+esc(p.nombre)+'</b><small>'+(p.estado==='Pagado'?'Ya te pagó':p.saldo<p.monto?'Aún falta cobrar '+fm(p.saldo,m.moneda):'Te debe')+'</small></div><div class="amt">'+fm(p.monto,m.moneda)+'</div></div>').join('')+'<button class="btn sec" id="dmDeb" style="margin-top:10px">Ver quién me debe</button><button class="btn sec" id="dmDX" style="margin-top:10px">Deshacer división</button></div>'}
     h+='<div style="margin-top:8px">'+filas.map(f=>'<div class="row2"><div class="mid mut">'+f[0]+'</div><div class="amt" style="font-weight:600;max-width:60%">'+esc(f[1])+'</div></div>').join('')+'</div>';
     const dividible=!m.division&&!ing&&!tr&&(m.clase==='normal'||m.clase==='tarjeta')&&!m.programado&&!m.cuotas&&!(m.tarjeta&&m.tarjeta.estado==='Pagado');
     const paraOtro=/Compra para |Regalo para /.test(String(m.notas||''));
@@ -1069,6 +1099,7 @@ async function detalleMov(id){
     bind('dmC',()=>sCategoria(m.categoria,ing?'Ingreso':'Gasto'));
     bind('dmE',()=>formEditarMov(m));
     bind('dmD',()=>formDividir(m));
+    bind('dmDeb',()=>sPrestamos('deben'));
     bind('dmO',()=>formParaOtro(m));
     bind('dmDX',e=>{if(!confirm('Se quitarán las deudas de '+m.division.personas.map(p=>p.nombre).join(', ')+' y el gasto vuelve a ser de '+fm(m.division.total,m.moneda)+'. ¿Continuar?'))return;hacer(e.currentTarget,()=>api('eliminarDivision',{token:tok(),id:m.id}),'División deshecha').then(()=>{if(S.tab==='movs')cargarMovs(true);detalleMov(m.id)}).catch(()=>{})});
     bind('dmX',e=>{if(!confirm(m.division?'Este gasto está dividido. Se eliminará también lo que te deben '+m.division.personas.map(p=>p.nombre).join(', ')+'. ¿Continuar?':'¿Eliminar este movimiento? Se revertirá su efecto en el saldo.'))return;hacer(e.currentTarget,()=>api('eliminarMovimiento',{token:tok(),id:m.id}),'Eliminado').then(()=>{cerrarSheet();if(S.tab==='movs')cargarMovs(true)}).catch(()=>{})});
@@ -1869,7 +1900,7 @@ function repartoUI(boxId,linkId,moneda,idMonto,idCuenta){
 async function formParaOtro(m){
   const T=tok();let modo='devuelve';
   const b=abrirSheet('¿Para quién fue?','<div class="sk"></div>');
-  let personas=[];try{personas=await conTiempo(api('personas',{}),8000,'x')}catch(e){}
+  let personas=[];try{personas=await personasParaGasto()}catch(e){}
   b.innerHTML='<div class="note">Gasto de <b style="color:var(--tx)">'+fm(m.monto,m.moneda)+'</b> — '+esc(m.descripcion||m.categoria||'')+'.</div><label>Persona</label><select id="poP">'+personas.map(x=>'<option value="'+esc(x.nombre)+'">'+esc(x.nombre)+'</option>').join('')+'<option value="__nuevo">Otra persona…</option></select><div id="poNB" class="hide"><input id="poN" placeholder="Nombre" autocomplete="off" style="margin-top:8px"></div>'
     +'<label>¿Te lo devuelve?</label>'+segHtml('poM',[['devuelve','Me lo devuelve'],['regalo','Es un regalo']],modo)+'<div class="note" id="poT"></div>'
     +'<div class="btns"><button class="btn sec" id="poB">Volver</button><button class="btn" id="poOk">Guardar</button></div>';
