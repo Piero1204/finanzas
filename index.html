@@ -530,7 +530,7 @@ function vInicio(){
     const a=it.a;return '<button class="acc" data-cu="'+esc(a.id)+'"><small><i class="dot" style="background:'+esc(a.color||'var(--ac)')+'"></i>'+esc(a.banco)+'</small><b class="'+(a.saldo<0?'neg':'')+'">'+fm(a.saldo,a.moneda)+'</b><small>'+a.moneda+' · '+esc(a.tipo)+'</small></button>'}).join('')
     +'<button class="acc add" id="btnNuevaCuenta">'+ic('plus')+'</button></div>';
   h+='<div class="qa">'+[['gasto','minus','Gasto'],['ingreso','plus','Ingreso'],['traspaso','arrow-right-left','Traspaso'],['cambio','banknote','Cambio'],['programar','calendar-clock','Programar']].map(q=>'<button data-q="'+q[0]+'"><span class="c">'+ic(q[1])+'</span>'+q[2]+'</button>').join('')+'</div>';
-  h+=hPromedios()+hTarjetas()+hProximos()+hPlan()+hMetas()+hFondo()+hResumen()+hInsights()+hPerfilCard()+hRecientes();
+  h+=hPanelEnvios()+hPromedios()+hTarjetas()+hProximos()+hPlan()+hMetas()+hFondo()+hResumen()+hInsights()+hPerfilCard()+hRecientes();
   return h;
 }
 function indicadoresIngresos(d,horas){
@@ -975,6 +975,15 @@ function formMov(modo,pre){
       try{datos.division=dividir.leer()}catch(x){toast(x.message,true);return}
     }
     const rec=clase==='gasto'&&!prog&&chk('mRec');
+    if(hOn()&&!nombreOtro&&!dividir&&!rec){
+      try{
+        hGuardarMovimiento(datos);
+        cerrarSheet();
+        toast('Guardado en este dispositivo · Pendiente de envío');
+        hProgramarEnvio()
+      }catch(x){toast(x.message,true)}
+      return
+    }
     hacer(e.currentTarget,async()=>{const r=await api(nombreOtro?'compraParaOtro':(dividir?'registrarDividido':'registrar'),datos);
       if(rec){const f=pd(val('mFecha'))||new Date();try{await api('guardarRecurrente',{token:T+'r',descripcion:val('mDesc').trim()||val('mSub')||val('mCat')||'Suscripción',tipo:'Gasto',monto:val('mMonto'),moneda,dia:f.getDate(),categoria:val('mCat'),subcategoria:val('mSub'),cuentaId:medio==='Tarjeta'?'':cuentaId,ultima:val('mFecha')})}catch(x){toast('Se registró el gasto, pero no pude programar la repetición: '+x.message,true)}}
       return r},null).then(r=>{if(rec)setTimeout(()=>toast('Registrado y se repetirá cada mes ✓'),1200);cerrarSheet();if(dividir&&r&&r.personas){toast('Dividido: tu parte '+fm(r.yo,moneda)+' · te deben '+fm(r.total-r.yo,moneda)+' ✓');if(S.tab==='movs')cargarMovs(true);return}toast(nombreOtro?(modoOtro==='devuelve'?'Anotado: '+nombreOtro+' te debe '+fm(Number(String(datos.monto).replace(',','.')),moneda)+' ✓':'Registrado como regalo ✓'):(r&&r.programado||prog?'Programado ✓':(r&&r.cuotas>1?'Registrado en '+r.cuotas+' cuotas de '+fm(r.cuota,moneda)+' ✓':'Registrado ✓')));if(nombreOtro&&modoOtro==='devuelve')cargar(true)}).catch(()=>{});
@@ -1413,7 +1422,7 @@ function sAsesor0(pregunta){
 function todasCategorias(){const n={};['Gasto','Ingreso'].forEach(t=>catsDe(t).forEach(c=>n[c.categoria]=1));const l=Object.keys(n).sort();l.push('Sin categoría');return l}
 function vMovs(){
   const f=S.mov;
-  return cabecera('Movimientos','Historial','<button class="ib" id="btnMovNew">'+ic('plus')+'</button>')
+  return cabecera('Movimientos','Historial','<button class="ib" id="btnMovNew">'+ic('plus')+'</button>')+hPanelEnvios()
    +'<input id="mq" placeholder="Buscar…" value="'+esc(f.q)+'" style="margin:8px 0">'
    +'<div class="seg">'+['Todos','Ingresos','Gastos','Transferencias'].map(t=>'<button data-ft="'+t+'" class="'+(f.tipo===t?'on':'')+'">'+t.replace('Transferencias','Traspasos')+'</button>').join('')+'</div>'
    +'<div class="two" style="margin-top:8px"><select id="mfM">'+opts([['','Todas las monedas'],...MONEDAS],f.moneda)+'</select><select id="mfC">'+cuentaOpts(S.d.cuentas,f.cuentaId,'Todas las cuentas')+'</select></div>'
@@ -2104,7 +2113,7 @@ function bolsaOn(){return !!(window.APP_CONFIG&&APP_CONFIG.PROXY_URL)||hOn()}
 
 /* ================= MODO HOJA =================
    La hoja asigna los IDs y confirma las escrituras. El teléfono conserva los datos para consulta sin conexión. */
-const H={trabajo:Promise.resolve(),automatico:false,version:'',refrescar:false};
+const H={trabajo:Promise.resolve(),automatico:false,version:'',refrescar:false,repetir:false};
 function hEnSerie(fn){
   const trabajo=H.trabajo.then(fn);
   H.trabajo=trabajo.catch(()=>{});
@@ -2113,6 +2122,79 @@ function hEnSerie(fn){
 function hOn(){return localStorage.getItem('hOn')==='1'&&!!localStorage.getItem('hUrl')}
 function hCola(){try{return JSON.parse(localStorage.getItem('hCola')||'[]')}catch(e){return []}}
 function hGuardarCola(c){sv('hCola',JSON.stringify(c))}
+function hEnvios(){
+  const cola=JSON.parse(localStorage.getItem('hEnvios')||'[]');
+  if(!Array.isArray(cola))throw new Error('No se pudieron leer tus movimientos pendientes.');
+  return cola
+}
+function hGuardarEnvios(cola){localStorage.setItem('hEnvios',JSON.stringify(cola))}
+function hGuardarMovimiento(datos){
+  const cola=hEnvios();
+  if(cola.some(x=>x.datos.token===datos.token))return;
+  hGuardarEnvios(cola.concat({datos,estado:'pendiente'}));
+  hPintarEnvios()
+}
+function hContenidoEnvios(cola){
+  if(!cola.length)return '';
+  const estados={pendiente:'Pendiente de envío',enviando:'Verificando envío',enviado:'Guardado en la hoja · Actualizando',rechazado:'Rechazado por la hoja',dudoso:'Envío por verificar'};
+  return '<div class="card"><h3>Movimientos pendientes de sincronizar</h3>'+cola.map(x=>{
+    const d=x.datos, revisar=['rechazado','dudoso'].includes(x.estado);
+    return '<div class="row2"><div class="mid"><b>'+esc(d.descripcion||d.subcategoria||d.categoria||(d.clase==='gasto'?'Gasto':'Ingreso'))+'</b>'
+      +'<small>'+esc(estados[x.estado]||'Pendiente')+(x.error?' · '+esc(x.error):'')+'</small></div>'
+      +'<b>'+fm(nm(d.monto),d.moneda)+'</b>'
+      +(revisar?'<button class="chip" data-h-revisar="'+esc(d.token)+'">Revisar</button>':'')+'</div>'
+  }).join('')+'</div>'
+}
+function hPanelEnvios(){
+  return '<div data-h-envios>'+(hOn()?hContenidoEnvios(hEnvios()):'')+'</div>'
+}
+function hPintarEnvios(){
+  const html=hOn()?hContenidoEnvios(hEnvios()):'';
+  document.querySelectorAll('[data-h-envios]').forEach(panel=>{if(panel.innerHTML!==html)panel.innerHTML=html})
+}
+function hCambiarEnvio(token,cambios){
+  hGuardarEnvios(hEnvios().map(x=>x.datos.token===token?Object.assign({},x,cambios):x));
+  hPintarEnvios()
+}
+function hRevisarEnvio(token){
+  const x=hEnvios().find(e=>e.datos.token===token);
+  if(!x||!['rechazado','dudoso'].includes(x.estado))return;
+  if(x.estado==='dudoso'){
+    if(!confirm('Revisa si este movimiento aparece en Google Sheets antes de volver a registrarlo. ¿Quitar este aviso de la lista?'))return;
+    hGuardarEnvios(hEnvios().filter(e=>e.datos.token!==token));hPintarEnvios();return
+  }
+  if(!confirm('¿Quitar el movimiento que la hoja rechazó? Puedes registrarlo de nuevo con los datos corregidos.'))return;
+  hGuardarEnvios(hEnvios().filter(e=>e.datos.token!==token));hPintarEnvios()
+}
+window.addEventListener('storage',e=>{if(e.key==='hEnvios')hPintarEnvios()});
+document.addEventListener('click',e=>{
+  const boton=e.target.closest('[data-h-revisar]');
+  if(boton)hRevisarEnvio(boton.dataset.hRevisar)
+});
+async function hEnviarMovimientos(){
+  if(!navigator.onLine)return;
+  const enviar=async()=>{
+    // Nunca reenviar automáticamente un intento interrumpido sin conocer su resultado.
+    hEnvios().filter(x=>x.estado==='enviando').forEach(x=>hCambiarEnvio(x.datos.token,{estado:'dudoso'}));
+    for(const x of hEnvios().filter(x=>x.estado==='pendiente')){
+      if(!navigator.onLine)break;
+      const token=x.datos.token;
+      const t=await hToken();
+      if(!hEnvios().some(e=>e.datos.token===token&&e.estado==='pendiente'))continue;
+      hCambiarEnvio(token,{estado:'enviando'});
+      try{
+        await hLlamar('registrar',x.datos,t);
+        hCambiarEnvio(token,{estado:'enviado'});
+        H.refrescar=true
+      }catch(e){
+        hCambiarEnvio(token,{estado:e.red?'dudoso':'rechazado',error:e.message});
+        if(e.red)break
+      }
+    }
+  };
+  if(navigator.locks)await navigator.locks.request('finanzas-movimientos',enviar);
+  else await enviar()
+}
 async function hPeticion(nombre,args,token){
   const u=localStorage.getItem('hUrl');
   const ctl=new AbortController(),tm=setTimeout(()=>ctl.abort(),90000);
@@ -2130,9 +2212,12 @@ async function hLogin(){
   const t=j.data&&j.data.token;if(!t)throw new Error('No se pudo iniciar sesión en tu hoja.');
   sv('hTok',t);sv('hTokExp',String(Date.now()+11*3600000));return t
 }
-async function hLlamar(nombre,args){
-  let t=localStorage.getItem('hTok')||'';
-  if(!t||Date.now()>Number(localStorage.getItem('hTokExp')||0))t=await hLogin();
+async function hToken(){
+  const t=localStorage.getItem('hTok')||'';
+  return !t||Date.now()>Number(localStorage.getItem('hTokExp')||0)?hLogin():t
+}
+async function hLlamar(nombre,args,token){
+  let t=token||await hToken();
   let j=await hPeticion(nombre,args,t);
   if(j.__auth){t=await hLogin();j=await hPeticion(nombre,args,t)}
   if(j.__auth)throw new Error('Tu hoja rechazó la sesión. Revisa la clave de conexión.');
@@ -2206,23 +2291,38 @@ function hEscribir(nombre,args){
     return resultado
   })
 }
+function hProgramarEnvio(){
+  if(H.automatico)H.repetir=true;
+  else hSincronizar()
+}
 function hSincronizar(manual){
   if(!hOn()||(!manual&&H.automatico))return Promise.resolve();
+  if(!navigator.onLine){if(manual)toast('Sin conexión. Los movimientos siguen guardados en este dispositivo.',true);return Promise.resolve()}
   if(!manual)H.automatico=true;
   return hEnSerie(async()=>{
     if(!hOn())return;
     try{
+      await hEnviarMovimientos();
       await hEnviarPendientes();
-      if(manual||H.refrescar||!sheetOn()){
-        if(await hTraer(!!manual)&&S.d)await cargar(true);
+      const enviados=new Set(hEnvios().filter(x=>x.estado==='enviado').map(x=>x.datos.token));
+      if(manual||H.refrescar||enviados.size||!sheetOn()){
+        const cambio=await hTraer(!!manual);
+        if(enviados.size)hGuardarEnvios(hEnvios().filter(x=>!enviados.has(x.datos.token)));
+        if(cambio&&S.d)await cargar(true);
+        hPintarEnvios();
         H.refrescar=false
       }
       hLimpiarError()
     }catch(e){hError(e);if(manual)toast(e.message,true)}
-  }).finally(()=>{if(!manual)H.automatico=false})
+  }).finally(()=>{
+    if(!manual){
+      H.automatico=false;
+      if(H.repetir){H.repetir=false;hSincronizar()}
+    }
+  })
 }
 function hAlAbrir(){if(hOn())hSincronizar()}
-setInterval(()=>{if(hOn()&&!document.hidden&&TOKEN&&!sheetOn())hSincronizar()},60000);
+setInterval(()=>{if(hOn()&&!document.hidden&&TOKEN)hSincronizar()},60000);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&hOn()&&TOKEN)hSincronizar()});
 window.addEventListener('online',()=>{if(hOn())hSincronizar()});
 function genClave(){const alfabeto='abcdefghjkmnpqrstuvwxyz23456789';const a=new Uint8Array(12);crypto.getRandomValues(a);return Array.from(a,x=>alfabeto[x%alfabeto.length]).join('')}
@@ -2294,7 +2394,7 @@ function sHojaOn(){
   bind('tgOk',async e=>{const b=e.currentTarget;b.disabled=true;try{await hLlamar('guardarTelegram',{token:val('tgT'),chatId:val('tgC'),url:localStorage.getItem('hUrl')});toast('Telegram conectado ✓ Escríbele /ayuda a tu bot');$('#tgT').value=''}catch(x){toast(/desconocida/i.test(x.message)?'Tu script es antiguo: copia el código de nuevo y vuelve a implementar.':x.message,true)}b.disabled=false});
   bind('hSy',e=>{e.currentTarget.disabled=true;hSincronizar(true).then(()=>sHoja())});
   bind('hEn',async()=>{const t=localStorage.getItem('hUrl')+'#'+localStorage.getItem('hPin');if(await copiarTexto(t))toast('Enlace copiado ✓');else toast('No pude copiar.',true)});
-  bind('hOff',()=>hEnSerie(()=>{if(hCola().length){toast('Aún hay cambios pendientes en tu hoja.',true);return}if(!confirm('¿Desconectar de tu hoja? Esta app se queda con los datos que tiene ahora y vuelve a funcionar sola.'))return;['hOn','hUrl','hPin','hTok','hTokExp','hCola','hVer','hErr','hRed','hUlt'].forEach(k=>localStorage.removeItem(k));H.version='';pintarTabs();toast('Desconectada');cerrarSheet()}))
+  bind('hOff',()=>hEnSerie(()=>{if(hCola().length||hEnvios().length){toast('Aún hay cambios pendientes en tu hoja.',true);return}if(!confirm('¿Desconectar de tu hoja? Esta app se queda con los datos que tiene ahora y vuelve a funcionar sola.'))return;['hOn','hUrl','hPin','hTok','hTokExp','hCola','hVer','hErr','hRed','hUlt'].forEach(k=>localStorage.removeItem(k));H.version='';pintarTabs();toast('Desconectada');cerrarSheet()}))
 }
 
 
