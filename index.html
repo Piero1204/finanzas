@@ -425,7 +425,13 @@ function toast(m,err){
 /* ejecuta una acción con botón bloqueado y refresca */
 async function hacer(btn,fnc,okMsg,despues){
   if(btn){if(btn.disabled)return;btn.disabled=true}
-  try{const r=await fnc();if(okMsg)toast(okMsg);if(despues!==false)await cargar(true);return r}
+  try{
+    const r=await fnc();
+    if(r?.pendienteEnvio){toast('Guardado aquí · Pendiente de sincronizar');return r}
+    if(okMsg)toast(okMsg);
+    if(despues!==false)await cargar(true);
+    return r
+  }
   catch(e){if(e.message!=='auth')toast(e.message,true);if(btn)btn.disabled=false;throw e}
 }
 
@@ -596,7 +602,7 @@ function render(direccion){
   limpiarCharts();
   const f={inicio:vInicio,cuentas:vCuentas,movs:vMovs,inversiones:vInversiones,negocios:vNegocios,deudas:vDeudas,mas:vMas}[S.tab];
   const entrada=direccion?' entrada-vista" data-direccion="'+esc(direccion):'';
-  $('#app').innerHTML='<div class="wrap'+entrada+'">'+f()+'</div>';
+  $('#app').innerHTML='<div class="wrap'+entrada+'">'+(['inicio','movs'].includes(S.tab)?'':hPanelEnvios())+f()+'</div>';
   icons();
   if(S.tab==='inicio')postInicio();
   if(S.tab==='movs')postMovs();
@@ -814,7 +820,7 @@ function filaMov(m){
   const division=m.totalDividido!=null?' · Tu parte: '+fm(Math.abs(m.monto),m.moneda):'';
   const contable=m.cargoDeDivision!=null?' · Incluido en el gasto #'+m.cargoDeDivision:'';
   const mostrarMonto=m.cargoDeDivision==null||(S.tab==='movs'&&S.mov.tipo==='Transferencias');
-  return '<div class="row2 tap" data-mv="'+esc(m.id)+'"><div class="ico '+cls+'">'+ic(ico)+'</div><div class="mid"><b>'+esc(m.descripcion||m.categoria||m.tipo)+'</b><small>'+esc(m.categoria||m.tipo)+(m.cuenta?' · '+esc(m.cuenta):'')+' · '+fd(m.fecha,true)+esc(division+contable)+'</small></div>'+(mostrarMonto?'<div class="amt '+(tr?'':ing?'pos':'')+'">'+signo+fm(a,m.moneda)+'</div>':'')+'</div>';
+  return '<div class="row2 tap" data-mv="'+esc(m.id)+'"><div class="ico '+cls+'">'+ic(ico)+'</div><div class="mid"><b>'+esc(m.descripcion||m.categoria||m.tipo)+'</b><small>'+esc(m.categoria||m.tipo)+(m.cuenta?' · '+esc(m.cuenta):'')+' · '+fd(m.fecha,true) +esc(division+contable+(m.reembolsable?' · Por cobrar':''))+'</small></div>'+(mostrarMonto?'<div class="amt '+(tr?'':ing?'pos':'')+'">'+signo+fm(a,m.moneda)+'</div>':'')+'</div>';
 }
 function hRecientes(){
   const r=S.d.recientes;
@@ -1240,6 +1246,7 @@ async function detalleMov(id){
     const notasVis=String(m.notas||'').replace(/(\s·\s)?Dividido #\w+ \(total [\d.]+\)/,'').trim();
     if(notasVis)filas.push(['Notas',notasVis]);
     let h='<div style="text-align:center;padding:6px 0 10px"><div class="ico '+(tr?'tr':ing?'in':'out')+'" style="margin:0 auto 10px;width:56px;height:56px;border-radius:18px">'+ic(tr?'arrow-right-left':ing?'arrow-down-left':catIcon(m.categoria))+'</div><div style="font-size:34px;font-weight:800;letter-spacing:-1px" class="'+(tr?'':ing?'pos':'')+'">'+(tr?(m.monto<0?'-':'+'):ing?'+':'-')+fm(Math.abs(m.division?.total??m.monto),m.moneda)+'</div><div class="mut">'+esc(m.descripcion)+'</div></div>';
+    if(m.reembolsable)h+='<div class="note">Compra reembolsable · Busca el importe en Deudas → Me deben.</div>';
     if(m.programado)h+='<div class="note '+(m.programado.diasDiferencia>0?'warn':'')+'"><b style="color:var(--tx)">Movimiento programado.</b> Estaba para el '+fd(m.programado.fechaProgramada)+'. '+esc(m.programado.texto)+'</div>';
     if(m.tarjeta)h+='<div class="note">Tarjeta de crédito · '+(m.tarjeta.estado==='Pagado'?'ya pagado':'pendiente de pago')+'. Cierre '+fd(m.tarjeta.cierre)+' · cobro '+fd(m.tarjeta.cobro)+'.</div>';
     if(m.aviso)h+='<div class="note">'+esc(m.aviso)+'</div>';
@@ -1256,7 +1263,7 @@ async function detalleMov(id){
     bind('dmD',()=>formDividir(m));
     bind('dmDeb',()=>sPrestamos('deben'));
     bind('dmO',()=>formParaOtro(m));
-    bind('dmDX',e=>{if(!confirm('Se quitarán las deudas de '+m.division.personas.map(p=>p.nombre).join(', ')+' y el gasto vuelve a ser de '+fm(m.division.total,m.moneda)+'. ¿Continuar?'))return;hacer(e.currentTarget,()=>api('eliminarDivision',{token:tok(),id:m.id}),'División deshecha').then(()=>{if(S.tab==='movs')cargarMovs(true);detalleMov(m.id)}).catch(()=>{})});
+    bind('dmDX',e=>{if(!confirm('Se quitarán las deudas de '+m.division.personas.map(p=>p.nombre).join(', ')+' y el gasto vuelve a ser de '+fm(m.division.total,m.moneda)+'. ¿Continuar?'))return;hacer(e.currentTarget,()=>api('eliminarDivision',{token:tok(),id:m.id}),'División deshecha').then(r=>{if(r?.pendienteEnvio)cerrarSheet();else{if(S.tab==='movs')cargarMovs(true);detalleMov(m.id)}}).catch(()=>{})});
     bind('dmX',e=>{if(!confirm(m.division?'Este gasto está dividido. Se eliminará también lo que te deben '+m.division.personas.map(p=>p.nombre).join(', ')+'. ¿Continuar?':'¿Eliminar este movimiento? Se revertirá su efecto en el saldo.'))return;hacer(e.currentTarget,()=>api('eliminarMovimiento',{token:tok(),id:m.id}),'Eliminado').then(()=>{cerrarSheet();if(S.tab==='movs')cargarMovs(true)}).catch(()=>{})});
   }catch(e){if(e.message!=='auth'){b.innerHTML='<div class="empty">'+esc(e.message)+'</div>'}}
 }
@@ -1278,7 +1285,7 @@ function formEditarMov(m){
   bind('eOk',e=>{
     const c={descripcion:val('eD'),categoria:val('eCat'),subcategoria:val('eSub'),notas:val('eN'),proyecto:val('eProy')==='__nuevo'?'':val('eProy')};
     if(completo){if(!esIng)c.tipo=val('f_tipo');c.monto=val('f_monto');c.moneda=val('f_moneda');c.fecha=val('eF');if(!tarj)c.cuentaId=val('eC')}
-    hacer(e.currentTarget,()=>api('editarMovimiento',{token:tok(),id:m.id,cambios:c}),'Guardado ✓').then(()=>{detalleMov(m.id);if(S.tab==='movs')cargarMovs(true)}).catch(()=>{});
+    hacer(e.currentTarget,()=>api('editarMovimiento',{token:tok(),id:m.id,cambios:c}),'Guardado ✓').then(r=>{if(r?.pendienteEnvio)cerrarSheet();else{detalleMov(m.id);if(S.tab==='movs')cargarMovs(true)}}).catch(()=>{});
   });
 }
 const TIPOSMOV=['Ingreso Activo','Ingreso Pasivo','Gasto Personal','Gasto Fijo','Gasto Inversion'];
@@ -1345,7 +1352,7 @@ async function sAsignar(modo){
   segBind('asM',v=>sAsignar(v));proyBind('asP');
   bind('asAll',()=>{const on=$('#asAll').checked;b.querySelectorAll('.asC').forEach(x=>x.checked=on)});
   bind('asOk',e=>{const ids=[...b.querySelectorAll('.asC:checked')].map(x=>x.value);if(!ids.length){toast('Marca al menos un movimiento.',true);return}const p=val('asP');if(!p||p==='__nuevo'){toast('Elige el proyecto.',true);return}
-    hacer(e.currentTarget,()=>api('asignarProyecto',{token:tok(),ids,proyecto:p}),'Asignados ✓').then(async()=>{if(hOn())await H.trabajo;sAsignar(modo)}).catch(()=>{})});
+    hacer(e.currentTarget,()=>api('asignarProyecto',{token:tok(),ids,proyecto:p}),'Asignados ✓').then(r=>{if(r?.pendienteEnvio)cerrarSheet();else sAsignar(modo)}).catch(()=>{})});
 }
 
 function sExportar(){
@@ -1449,7 +1456,7 @@ function formEditarProg(p){
   bind('gOk',e=>{
     const c={descripcion:val('gD'),monto:val('gM'),moneda:val('gMo'),fecha:val('gF'),categoria:val('gCat'),alertas:alertVal('gAl')};
     if(p.medio!=='Tarjeta')c.cuentaId=val('gC');
-    hacer(e.currentTarget,()=>api('editarProgramado',{token:tok(),id:p.id,cambios:c}),'Guardado ✓').then(()=>detalleProgramado(p.id)).catch(()=>{});
+    hacer(e.currentTarget,()=>api('editarProgramado',{token:tok(),id:p.id,cambios:c}),'Guardado ✓').then(r=>{if(r?.pendienteEnvio)cerrarSheet();else detalleProgramado(p.id)}).catch(()=>{});
   });
 }
 
@@ -2115,7 +2122,7 @@ function formCobroPersona(nombre,moneda,total){
   abrirSheet('Cobro a '+nombre,'<div class="note">Te debe <b style="color:var(--tx)">'+fm(total,moneda)+'</b>. Se aplica primero a lo más antiguo.</div><label>¿Cuánto te pagó?</label><input id="cbM" inputmode="decimal" value="'+total+'" style="font-size:24px;font-weight:800"><label>Llega a</label><select id="cbC">'+cuentaOpts(cuentasPor(moneda),'')+'</select><div id="cbR"></div><button type="button" id="cbRL" style="background:none;border:0;padding:10px 0;font:inherit;font-size:14px;color:var(--ac);cursor:pointer;-webkit-tap-highlight-color:transparent">+ Me pagó en varias cuentas</button><label>Fecha</label><input id="cbF" type="date" value="'+hoyISO()+'"><div class="btns"><button class="btn sec" id="cbB">Volver</button><button class="btn" id="cbOk">Registrar cobro</button></div>');
   bind('cbB',()=>sPrestamos('deben'));
   const rp=repartoUI('cbR','cbRL',moneda,'cbM','cbC');
-  bind('cbOk',e=>hacer(e.currentTarget,()=>{const partes=rp.partes();return api('cobrarPersona',{token:T,persona:nombre,moneda,monto:val('cbM'),cuentaId:val('cbC'),fecha:val('cbF'),partes:partes||undefined})},'Cobro registrado ✓').then(()=>{cargar(true);sPrestamos('deben')}).catch(()=>{}));
+  bind('cbOk',e=>hacer(e.currentTarget,()=>{const partes=rp.partes();return api('cobrarPersona',{token:T,persona:nombre,moneda,monto:val('cbM'),cuentaId:val('cbC'),fecha:val('cbF'),partes:partes||undefined})},'Cobro registrado ✓').then(r=>{if(r?.pendienteEnvio)cerrarSheet();else{cargar(true);sPrestamos('deben')}}).catch(()=>{}));
 }
 function formEditarPrestamo(p){
   const T=tok();
@@ -2165,7 +2172,7 @@ function cuotasDeuda(d){
   document.querySelectorAll('[data-pc]').forEach(b=>b.onclick=()=>{
     const T=tok(),id=b.dataset.pc;
     abrirSheet('Pagar cuota','<label>Pagar desde</label><select id="pcu">'+cuentaOpts(cuentasPor(d.moneda),'')+'</select><label>Fecha</label><input id="pcf" type="date" value="'+hoyISO()+'"><button class="btn" id="pcOk">Registrar pago</button>');
-    bind('pcOk',e=>hacer(e.currentTarget,()=>api('pagarCuota',{token:T,id,cuentaId:val('pcu'),fecha:val('pcf')}),'Cuota pagada ✓').then(()=>sPrestamos()).catch(()=>{}));
+    bind('pcOk',e=>hacer(e.currentTarget,()=>api('pagarCuota',{token:T,id,cuentaId:val('pcu'),fecha:val('pcf')}),'Cuota pagada ✓').then(r=>{if(r?.pendienteEnvio)cerrarSheet();else sPrestamos()}).catch(()=>{}));
   });
 }
 
@@ -2338,7 +2345,29 @@ const cargar0=cargar;
 cargar=async function(s){await cargar0(s);if(!s)hAlAbrir();if(!cargar.vez){cargar.vez=1;avisarAlAbrir()}};
 /* La bolsa necesita salir a internet: con tu hoja conectada la consulta tu propio script; sin ella, solo si configuraste un proxy propio */
 const BOLSA_HOJA=/^(ideasAcciones|historialPortafolio|inversiones|dividendosSugeridos|resumenInversiones)$/;
-const api1=api;api=function(n,a){if(hOn()&&ESCRIBE.test(n))return hEscribir(n,a);if(hOn()&&BOLSA_HOJA.test(n))return hLlamar(n,a);return api1(n,a)};
+const GUARDAR_LOCAL = Object.freeze({
+  pagarTarjeta:'Pago de tarjeta', cobrarPersona:'Cobro de deuda', pagarCuota:'Pago de cuota',
+  asignarProyecto:'Asignación de gastos a proyecto', editarMovimiento:'Edición de movimiento',
+  eliminarMovimiento:'Eliminación de movimiento', eliminarDivision:'Reversión de gasto dividido',
+  editarCuenta:'Edición de cuenta', eliminarCuenta:'Eliminación de cuenta',
+  ajustarSaldo:'Ajuste de saldo', guardarAjustes:'Predeterminados', guardarObjetivos:'Objetivos',
+  convertirParaOtro:'Compra para otra persona', guardarFondo:'Meta del fondo de emergencia', editarProgramado:'Edición de programado',
+  cancelarProgramado:'Cancelación de programado', eliminarProgramado:'Eliminación de programado'
+});
+const api1=api;
+api=async function(n,a){
+  if(hOn()){
+    if(Object.hasOwn(GUARDAR_LOCAL,n)){
+      const datos=Object.assign({},a,{token:a?.token||tok()});
+      hGuardarMovimiento(datos,n,{descripcion:GUARDAR_LOCAL[n]});
+      hProgramarEnvio();
+      return {pendienteEnvio:true}
+    }
+    if(ESCRIBE.test(n))return hEscribir(n,a);
+    if(BOLSA_HOJA.test(n))return hLlamar(n,a)
+  }
+  return api1(n,a)
+};
 function bolsaOn(){return !!(window.APP_CONFIG&&APP_CONFIG.PROXY_URL)||hOn()}
 
 /* ================= MODO HOJA =================
@@ -2367,17 +2396,24 @@ function hGuardarFormulario(nombre,datos,vista,alGuardar){
 function hGuardarMovimiento(datos,nombre,vista){
   const cola=hEnvios();
   if(cola.some(x=>x.datos.token===datos.token))return;
+  const duplicado=cola.some(x=>{
+    if(x.nombre!==nombre||x.estado==='rechazado')return false;
+    if(nombre==='pagarCuota')return String(x.datos.id)===String(datos.id);
+    if(nombre==='pagarTarjeta')return ['fechaCobro','tarjetaId','cuentaId'].every(k=>String(x.datos[k])===String(datos[k]));
+    return false
+  });
+  if(duplicado)throw new Error('Ya hay un pago de este tipo pendiente de sincronizar.');
   hGuardarEnvios(cola.concat({datos,nombre,vista,estado:'pendiente'}));
   hPintarEnvios()
 }
 function hContenidoEnvios(cola){
   if(!cola.length)return '';
   const estados={pendiente:'Pendiente de envío',enviando:'Verificando envío',enviado:'Guardado en la hoja · Actualizando',rechazado:'Rechazado por la hoja',dudoso:'Envío por verificar'};
-  return '<div class="card"><h3>Movimientos pendientes de sincronizar</h3>'+cola.map(x=>{
+  return '<div class="card"><h3>Cambios pendientes de sincronizar</h3>'+cola.map(x=>{
     const d=x.vista||x.datos, revisar=['rechazado','dudoso'].includes(x.estado);
     return '<div class="row2"><div class="mid"><b>'+esc(d.descripcion||d.subcategoria||d.categoria||(d.clase==='gasto'?'Gasto':'Ingreso'))+'</b>'
       +'<small class="estado-envio" data-estado="'+esc(x.estado)+'">'+esc(estados[x.estado]||'Pendiente')+(x.error?' · '+esc(x.error):'')+'</small></div>'
-      +'<b>'+fm(nm(d.monto),d.moneda)+'</b>'
+      +(d.moneda&&d.monto!=null?'<b>'+fm(nm(d.monto),d.moneda)+'</b>':'')
       +(revisar?'<button class="chip" data-h-revisar="'+esc(x.datos.token)+'">Revisar</button>':'')+'</div>'
   }).join('')+'</div>'
 }
