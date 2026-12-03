@@ -285,3 +285,15 @@ function compraReembolsable_(m) {
     return m;
   };
 })();
+
+
+/* Flash-Lite es una alternativa temprana si el modelo configurado está saturado. */
+(function () {
+  const modelos = geminiModelos_;
+  geminiModelos_ = function () {
+    const lista = modelos();
+    const preferido = lista[0] || geminiModelo_();
+    const ligero = lista.find(function (nombre) { return /flash-lite/.test(nombre); }) || 'gemini-flash-lite-latest';
+    return Array.from(new Set([preferido, ligero].concat(lista))).slice(0, 5);
+  };
+})();
