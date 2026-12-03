@@ -837,8 +837,8 @@ function postInicio(){
   document.querySelectorAll('[data-mv]').forEach(b=>b.onclick=()=>detalleMov(b.dataset.mv));
   document.querySelectorAll('[data-go]').forEach(b=>b.onclick=()=>abrirMas(b.dataset.go));
   document.querySelectorAll('[data-tab]').forEach(b=>b.onclick=()=>irTab(b.dataset.tab));
-  document.querySelectorAll('[data-vermov]').forEach(b=>b.onclick=()=>irMovsPeriodo(b.dataset.vermov));
-  document.querySelectorAll('[data-res-tipo]').forEach(b=>b.onclick=()=>irMovsPeriodo(b.dataset.resMoneda,b.dataset.resTipo,b.dataset.resRango));
+  document.querySelectorAll('[data-vermov]').forEach(b=>b.onclick=()=>detalleResumen(b.dataset.vermov));
+  document.querySelectorAll('[data-res-tipo]').forEach(b=>b.onclick=()=>detalleResumen(b.dataset.resMoneda,b.dataset.resTipo,b.dataset.resRango));
   document.querySelectorAll('[data-cat]').forEach(b=>b.onclick=()=>sCategoria(b.dataset.cat,'Gasto',S.resModo==='Anual'?'anio':'mes',b.dataset.catMoneda));
   segBind('segResModo',v=>{S.resModo=v;render()});
   segBind('segResCur',v=>{S.resCur=v;sv('fin_rescur',v);render()});
@@ -852,11 +852,43 @@ function limitesResumen(rango){
   const fin=noventa?hoy:new Date(hoy.getFullYear(),anio?12:hoy.getMonth()+1,0);
   return {desde:iso(inicio),hasta:iso(fin)}
 }
-function irMovsPeriodo(moneda,tipo,rango){
-  const categoriaTipo=tipo==='Ingreso Activo'||tipo==='Ingreso Pasivo';
-  Object.assign(S.mov,{q:'',tipo:categoriaTipo?'Ingresos':tipo||'Todos',tipoExacto:categoriaTipo?tipo:'',orden:'fecha',categoria:'',subcategoria:'',moneda:moneda||'',cuentaId:'',criterioFecha:rango==='90'?'fecha':'efectiva',soloIngresosGastos:true},
-    limitesResumen(rango||(S.resModo==='Anual'?'anio':'mes')));
-  irTab('movs')
+function filaMovResumen(x){
+  const fila=Object.assign({},x);
+  if(fila.totalDividido!=null){
+    fila.descripcion=(fila.descripcion||fila.categoria||'Gasto')+' · Pagaste '+fm(fila.totalDividido,fila.moneda);
+    delete fila.totalDividido
+  }
+  return filaMov(fila)
+}
+async function detalleResumen(moneda,tipo,rango,categoria,subcategoria,volver){
+  tipo=tipo||'Todos';
+  rango=rango||(S.resModo==='Anual'?'anio':'mes');
+  const titulos={Todos:'Ingresos y gastos',Ingresos:'Ingresos',Gastos:'Gastos','Ingreso Activo':'Ingresos activos','Ingreso Pasivo':'Ingresos pasivos'};
+  const titulo=subcategoria||categoria||titulos[tipo];
+  const b=abrirSheet(titulo,progreso('Buscando los movimientos del resumen…'),{full:true});
+  const desdeHasta=rango==='todo'?{}:limitesResumen(rango);
+  let datos;
+  try{datos=await api('detalleResumen',Object.assign({moneda,tipo,rango,categoria,subcategoria},desdeHasta))}
+  catch(e){if(b.isConnected)b.innerHTML='<div class="note warn">'+esc(e.message)+'</div>';return}
+  if(!b.isConnected)return;
+  const m=moneda||(rango==='90'?S.cur:S.resCur==='DET'?'PEN':S.resCur), f=n=>fm(moneda?n:conv(n,m),m);
+  const periodo=rango==='90'?'Últimos 90 días':rango==='anio'?'Este año':rango==='todo'?'Todo el historial':'Este mes';
+  const total=(texto,n)=>'<div class="kpi"><small>'+texto+'</small><b>'+f(n)+'</b></div>';
+  let cab='<div class="bn">'+esc(periodo)+' · '+datos.items.length+' movimientos</div><div class="kpis">';
+  if(tipo!=='Gastos')cab+=total('Ingresos',datos.ingresos);
+  if(tipo==='Todos'||tipo==='Gastos')cab+=total('Gastos',datos.gastos);
+  if(tipo==='Todos')cab+=total('Ganancia',datos.ingresos-datos.gastos);
+  if(rango==='90')cab+=total('Promedio diario',(tipo==='Gastos'?datos.gastos:datos.ingresos)/90);
+  b.innerHTML=cab+'</div>'+(volver?'<button type="button" class="chip" id="resVolver">Volver a la categoría</button>':'')+'<div id="resFilas"></div>';
+  bind('resVolver',volver||(()=>{}));
+  const lista=b.querySelector('#resFilas');
+  let pagina=40;
+  const pintar=()=>{
+    lista.innerHTML=datos.items.length?datos.items.slice(0,pagina).map(filaMovResumen).join('')+(pagina<datos.items.length?'<button type="button" class="btn sec" id="resMas">Ver más</button>':''):'<div class="empty">Sin movimientos en este periodo.</div>';
+    lista.querySelectorAll('[data-mv]').forEach(x=>x.onclick=()=>detalleMov(x.dataset.mv));
+    bind('resMas',()=>{pagina+=40;pintar()});icons()
+  };
+  pintar()
 }
 function graficosResumen(){
   const d=S.d,r=d.resumen[S.resModo],cur=S.resCur;if(cur==='DET')return;
@@ -1344,21 +1376,23 @@ async function sCategoria(cat,tipo,rango,moneda){
   const hasta=rango==='todo'?iso(hoy):limitesResumen(rango).hasta;
   const b=abrirSheet(cat,'<div class="sk" style="height:120px"></div><div class="sk"></div>',{full:true});
   let r,l;
-  try{[r,l]=await Promise.all([api('categoria',{categoria:cat,tipo,desde,hasta,moneda}),api('movimientos',{categoria:cat,tipo:tipo==='Ingreso'?'Ingresos':'Gastos',desde,hasta,moneda,criterioFecha:'efectiva',orden:'fecha'})])}
+  const filtro=tipo==='Ingreso'?'Ingresos':'Gastos';
+  const params=rango==='todo'?{}:{desde,hasta};
+  try{[r,l]=await Promise.all([api('categoria',{categoria:cat,tipo,desde,hasta,moneda}),api('detalleResumen',Object.assign({categoria:cat,tipo:filtro,rango,moneda},params))])}
   catch(e){if(e.message!=='auth')b.innerHTML='<div class="empty">'+esc(e.message)+'</div>';return}
   const c=moneda|| (S.resCur==='DET'?'PEN':S.resCur);
+  const importe=n=>fm(moneda?n:conv(n,c),c);
+  r.total=tipo==='Ingreso'?l.ingresos:l.gastos;r.n=l.items.length;
+  r.subcategorias=l.subcategorias;
   let h='<div class="seg" id="ctR">'+[['mes','Este mes'],['anio','Este año'],['todo','Todo']].map(x=>'<button data-v="'+x[0]+'" class="'+(x[0]===rango?'on':'')+'">'+x[1]+'</button>').join('')+'</div>'
-   +'<div style="text-align:center;padding:14px 0 4px"><div class="ico '+(tipo==='Ingreso'?'in':'out')+'" style="margin:0 auto 8px;width:52px;height:52px;border-radius:16px">'+ic(catIcon(cat))+'</div><div style="font-size:32px;font-weight:800;letter-spacing:-1px">'+fm(conv(r.total,c),c)+'</div><div class="mut">'+r.n+' movimiento'+(r.n===1?'':'s')+(r.porcentaje>0?' · '+r.porcentaje.toFixed(0)+'% de tus '+(tipo==='Ingreso'?'ingresos':'gastos'):'')+'</div></div>'
+   +'<div style="text-align:center;padding:14px 0 4px"><div class="ico '+(tipo==='Ingreso'?'in':'out')+'" style="margin:0 auto 8px;width:52px;height:52px;border-radius:16px">'+ic(catIcon(cat))+'</div><div style="font-size:32px;font-weight:800;letter-spacing:-1px">'+importe(r.total)+'</div><div class="mut">'+r.n+' movimiento'+(r.n===1?'':'s')+(r.porcentaje>0?' · '+r.porcentaje.toFixed(0)+'% de tus '+(tipo==='Ingreso'?'ingresos':'gastos'):'')+'</div></div>'
    +'<div class="cv s"><canvas id="chCt"></canvas></div>';
-  if(r.subcategorias.length>1||(r.subcategorias[0]&&r.subcategorias[0].sub!=='Sin subcategoría'))h+='<div class="bn" style="margin:14px 0 4px">Por subcategoría</div>'+r.subcategorias.map((x,i)=>'<button type="button" class="row2 resumen-categoria" data-cat-sub="'+i+'"><div class="mid"><b>'+esc(x.sub)+'</b><small>'+x.n+' mov.</small></div><div class="amt">'+fm(conv(x.total,c),c)+'<small>'+(r.total>0?(x.total/r.total*100).toFixed(0)+'%':'')+'</small></div></button>').join('');
-  h+='<div class="bn" style="margin:16px 0 4px">Movimientos</div>'+(l.items.length?l.items.map(filaMov).join('')+(l.hayMas?'<div class="bn" style="text-align:center;padding:8px">Mostrando los 40 más recientes · <a id="ctMas" style="color:var(--ac)">ver todos</a></div>':''):'<div class="empty">Sin movimientos en este periodo.</div>');
+  if(r.subcategorias.length>1||(r.subcategorias[0]&&r.subcategorias[0].sub!=='Sin subcategoría'))h+='<div class="bn" style="margin:14px 0 4px">Por subcategoría</div>'+r.subcategorias.map((x,i)=>'<button type="button" class="row2 resumen-categoria" data-cat-sub="'+i+'"><div class="mid"><b>'+esc(x.sub)+'</b><small>'+x.n+' mov.</small></div><div class="amt">'+importe(x.total)+'<small>'+(r.total>0?(x.total/r.total*100).toFixed(0)+'%':'')+'</small></div></button>').join('');
+  h+='<div class="bn" style="margin:16px 0 4px">Movimientos</div>'+(l.items.length?l.items.slice(0,40).map(filaMovResumen).join('')+(l.items.length>40?'<div class="bn" style="text-align:center;padding:8px">Mostrando los 40 más recientes · <a id="ctMas" style="color:var(--ac)">ver todos</a></div>':''):'<div class="empty">Sin movimientos en este periodo.</div>');
   b.innerHTML=h;icons();
   segBind('ctR',v=>sCategoria(cat,tipo,v,moneda));
   b.querySelectorAll('[data-mv]').forEach(x=>x.onclick=()=>detalleMov(x.dataset.mv));
-  const verDetalle=subcategoria=>{
-    Object.assign(S.mov,{q:'',tipo:tipo==='Ingreso'?'Ingresos':'Gastos',orden:'fecha',categoria:cat,subcategoria:subcategoria||'',moneda:moneda||'',cuentaId:'',desde,hasta,criterioFecha:'efectiva',tipoExacto:'',soloIngresosGastos:true});
-    cerrarSheet(true);irTab('movs')
-  };
+  const verDetalle=subcategoria=>detalleResumen(moneda,filtro,rango,cat,subcategoria,()=>sCategoria(cat,tipo,rango,moneda));
   bind('ctMas',()=>verDetalle());
   b.querySelectorAll('[data-cat-sub]').forEach(x=>x.onclick=()=>verDetalle(r.subcategorias[+x.dataset.catSub].sub));
   chart('chCt',{type:'bar',data:{labels:r.serie.map(x=>MESES[+x.mes.split('-')[1]-1]),datasets:[{data:r.serie.map(x=>conv(x.total,c)),backgroundColor:tipo==='Ingreso'?css('--ok'):css('--ac'),borderRadius:6}]},options:{plugins:{legend:{display:false},tooltip:{callbacks:{label:t=>' '+fm(t.parsed.y,c)}}},scales:{x:{grid:{display:false}},y:{grid:{color:css('--line')},ticks:{callback:v=>S.oculto?'':fn(v,0)}}}}});
