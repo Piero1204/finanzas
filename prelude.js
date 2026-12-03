@@ -142,7 +142,18 @@ function api_datosHoja() {
     const refrescar = actualizarCotizaciones_;
     actualizarCotizaciones_ = leerCotizaciones_;
     try {
-      return dashboard(args, usuario);
+      const datos = dashboard(args, usuario);
+      const hoy = new Date();
+      const inicio = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - 89);
+      const tasa = obtenerUltimaTasaReferencial_();
+      const totales = { ingresos: 0, gastos: 0 };
+      leerMovimientos_().forEach(function (m) {
+        if (m.fecha < inicio || m.fecha > hoy) return;
+        if (esIngreso_(m.tipo)) totales.ingresos += convertirAPEN_(m.monto, m.moneda, tasa);
+        if (esGasto_(m.tipo)) totales.gastos += convertirAPEN_(m.monto, m.moneda, tasa);
+      });
+      datos.promedios90 = totales;
+      return datos;
     } finally {
       actualizarCotizaciones_ = refrescar;
     }
@@ -176,3 +187,31 @@ perfilNarrativa_ = function (o, arquetipo, hallazgos) {
   const evidencia = { arquetipo: arquetipo, indicadores: o.indicadores, mensual: o.mensual, hallazgos: hallazgos };
   return extraerJSON_(iaTexto_(instrucciones, JSON.stringify(evidencia), 1500));
 };
+
+/* Los detalles abiertos desde el resumen usan la fecha contable del mismo resumen. */
+(function () {
+  const movimientos = api_movimientos, categoria = api_categoria;
+  api_movimientos = function (args) {
+    if (args.criterioFecha !== 'efectiva' && !args.soloIngresosGastos) return movimientos(args);
+    const leer = leerMovimientos_;
+    const desde = args.criterioFecha === 'efectiva' ? fecha_(args.desde) : null;
+    const hasta = args.criterioFecha === 'efectiva' ? fecha_(args.hasta) : null;
+    if (hasta) hasta.setHours(23, 59, 59, 999);
+    leerMovimientos_ = function () { return leer().filter(function (m) {
+      return (!args.soloIngresosGastos || esIngreso_(m.tipo) || esGasto_(m.tipo)) &&
+        (!args.subcategoria || (String(m.subcategoria || '').trim() || 'Sin subcategoría') === args.subcategoria) &&
+        (!desde || m.efectiva >= desde) && (!hasta || m.efectiva <= hasta);
+    }); };
+    try {
+      return movimientos(Object.assign({}, args, { subcategoria: '' }, args.criterioFecha === 'efectiva' ? { desde: '', hasta: '' } : {}));
+    } finally { leerMovimientos_ = leer; }
+  };
+  api_categoria = function (args) {
+    if (!args.moneda) return categoria(args);
+    const leer = leerMovimientos_;
+    leerMovimientos_ = function () { return leer().filter(function (m) { return m.moneda === args.moneda; }); };
+    try {
+      return categoria(args);
+    } finally { leerMovimientos_ = leer; }
+  };
+})();
