@@ -1599,6 +1599,30 @@ function formObjetivos(){
 
 /* ================= asesor (chat) ================= */
 function fmtChat(t){return esc(t).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/^[-•] (.+)$/gm,'• $1').replace(/\n/g,'<br>')}
+async function respuestaAnalistaLocal(pregunta){
+  const q=pregunta.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+  const comparar=/vs\.|compar|mes pasado/.test(q);
+  if(/^saldo(?: total)?$/.test(q))return 'El saldo total de tus cuentas es '+fm(conv(S.d.patrimonio.cuentas,S.cur),S.cur)+'.';
+  if(!/ingres|gan|gast|ahorr|categoria|en que/.test(q)||/simul|puedo|suscripcion|anomali|movimientos raros|prestam|deuda/.test(q))return '';
+  const rango=/90 dias/.test(q)?'90':/este ano|anio/.test(q)?'anio':'mes';
+  const f=n=>fm(conv(n,S.cur),S.cur);
+  const desdeHasta=limitesResumen(rango);
+  const r=await api('detalleResumen',Object.assign({tipo:'Todos',rango},desdeHasta));
+  if(comparar&&rango==='mes'){
+    const hoy=pd(S.d.hoy)||new Date();
+    const inicio=new Date(hoy.getFullYear(),hoy.getMonth()-1,1);
+    const fin=new Date(hoy.getFullYear(),hoy.getMonth(),0);
+    const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+    const anterior=await api('detalleResumen',{tipo:'Todos',rango:'mes',desde:iso(inicio),hasta:iso(fin)});
+    return 'Este mes ingresaron '+f(r.ingresos)+' y gastaste '+f(r.gastos)+'. El mes pasado ingresaron '+f(anterior.ingresos)+' y gastaste '+f(anterior.gastos)+'.'
+  }
+  const periodo=rango==='90'?'En los últimos 90 días':rango==='anio'?'Este año':'Este mes';
+  const porCategoria={};
+  for(const x of r.items){if(/^Gasto/.test(x.tipo)){const k=x.categoria||'Sin categoría';porCategoria[k]=(porCategoria[k]||0)+aPEN(x.monto,x.moneda)}}
+  const mayor=Object.entries(porCategoria).sort((a,b)=>b[1]-a[1])[0];
+  return periodo+' ingresaron '+f(r.ingresos)+' y gastaste '+f(r.gastos)+'. La diferencia fue '+f(r.ingresos-r.gastos)+'.'
+    +(mayor?' La categoría de mayor gasto fue '+mayor[0]+' ('+f(mayor[1])+').':'')
+}
 function sAsesor0(pregunta){
   const b=abrirSheet('Analista financiero','<div id="chL" style="min-height:260px;max-height:55vh;overflow:auto"></div><div class="chips" id="chS" style="margin:8px 0"></div><div style="display:flex;gap:8px"><input id="chI" placeholder="Pregunta lo que quieras sobre tu dinero…" autocomplete="off" style="flex:1"><button class="btn" id="chB" style="margin:0;width:auto;padding:0 18px">'+ic('send')+'</button></div><div class="bn">Calcula con tus movimientos reales y te explica el resultado. Solo analiza: no modifica nada. Las proyecciones son estimaciones, no garantías.</div>',{full:true});
   const L=$('#chL');
@@ -1615,7 +1639,13 @@ function sAsesor0(pregunta){
     S.chat.push({rol:'user',texto:txt});$('#chI').value='';pintar();
     L.insertAdjacentHTML('beforeend',progreso('Analizando tus movimientos…'));L.scrollTop=L.scrollHeight;
     try{const r=await apiAnalisis('analista',{mensajes:S.chat.slice(-10)});S.chat.push({rol:'asesor',texto:r.respuesta||'Sin respuesta.',datos:(r.herramientas||[]).map(x=>x.nombre)})}
-    catch(e){if(e.message!=='auth')S.chat.push({rol:'asesor',texto:'No pude responder: '+e.message})}
+    catch(e){
+      if(e.message!=='auth'){
+        let local='';
+        if(!/sesión local terminó/.test(e.message)){try{local=await respuestaAnalistaLocal(txt)}catch(x){}}
+        S.chat.push({rol:'asesor',texto:local?'Cálculo local · '+local:'No pude responder: '+e.message})
+      }
+    }
     ocupado=false;pintar();
   }
   bind('chB',()=>enviar(val('chI')));
@@ -2226,7 +2256,7 @@ function sClaveIA(pregunta){
     bind('iaX',()=>LOCALAPI('setProp',{k:'GEMINI_API_KEY',v:''}).then(()=>{toast('Clave eliminada');cerrarSheet()}));
   });
 }
-function sAsesor(p){LOCALAPI('getProp',{k:'GEMINI_API_KEY'}).then(ok=>ok?sAsesor0(p):sClaveIA(p||''))}
+function sAsesor(p){sAsesor0(p)}
 const iniciar0=iniciar;
 iniciar=async function(){if(!hOn())try{await conTiempo(LOCALAPI('tareas',{}),8000,'motor sin respuesta')}catch(e){}await iniciar0()};
 
