@@ -122,6 +122,7 @@ function api_datosHoja() {
   const original = movimientoParaApp_;
   movimientoParaApp_ = function (m, nombres) {
     const r = original(m, nombres);
+    if (compraReembolsable_(m)) r.reembolsable = true;
     const division = String(m.notas || '').match(RE_DIVIDIDO_);
     if (division) r.totalDividido = numero_(division[2]);
     const salida = m.tipo === 'Transferencia' && m.monto < 0 &&
@@ -148,7 +149,7 @@ function api_datosHoja() {
       const tasa = obtenerUltimaTasaReferencial_();
       const totales = { ingresos: 0, gastos: 0 };
       leerMovimientos_().forEach(function (m) {
-        if (m.fecha < inicio || m.fecha > hoy) return;
+        if (m.fecha < inicio || m.fecha > hoy || compraReembolsable_(m)) return;
         if (esIngreso_(m.tipo)) totales.ingresos += convertirAPEN_(m.monto, m.moneda, tasa);
         if (esGasto_(m.tipo)) totales.gastos += convertirAPEN_(m.monto, m.moneda, tasa);
       });
@@ -192,13 +193,14 @@ perfilNarrativa_ = function (o, arquetipo, hallazgos) {
 (function () {
   const movimientos = api_movimientos, categoria = api_categoria;
   api_movimientos = function (args) {
-    if (args.criterioFecha !== 'efectiva' && !args.soloIngresosGastos) return movimientos(args);
+    if (args.criterioFecha !== 'efectiva' && !args.soloIngresosGastos && args.tipo !== 'Gastos') return movimientos(args);
     const leer = leerMovimientos_;
     const desde = args.criterioFecha === 'efectiva' ? fecha_(args.desde) : null;
     const hasta = args.criterioFecha === 'efectiva' ? fecha_(args.hasta) : null;
     if (hasta) hasta.setHours(23, 59, 59, 999);
     leerMovimientos_ = function () { return leer().filter(function (m) {
-      return (!args.soloIngresosGastos || esIngreso_(m.tipo) || esGasto_(m.tipo)) &&
+      return (!(args.soloIngresosGastos || args.tipo === 'Gastos') || !compraReembolsable_(m)) &&
+        (!args.soloIngresosGastos || esIngreso_(m.tipo) || esGasto_(m.tipo)) &&
         (!args.subcategoria || (String(m.subcategoria || '').trim() || 'Sin subcategoría') === args.subcategoria) &&
         (!desde || m.efectiva >= desde) && (!hasta || m.efectiva <= hasta);
     }); };
@@ -207,9 +209,8 @@ perfilNarrativa_ = function (o, arquetipo, hallazgos) {
     } finally { leerMovimientos_ = leer; }
   };
   api_categoria = function (args) {
-    if (!args.moneda) return categoria(args);
     const leer = leerMovimientos_;
-    leerMovimientos_ = function () { return leer().filter(function (m) { return m.moneda === args.moneda; }); };
+    leerMovimientos_ = function () { return leer().filter(function (m) { return !compraReembolsable_(m) && (!args.moneda || m.moneda === args.moneda); }); };
     try {
       return categoria(args);
     } finally { leerMovimientos_ = leer; }
@@ -227,7 +228,7 @@ function api_detalleResumen(a) {
   const subcategorias = Object.create(null);
   const filas = leerMovimientos_().filter(function (m) {
     const ingreso = esIngreso_(m.tipo), gasto = esGasto_(m.tipo);
-    if ((!ingreso && !gasto) || !CONFIG.MONEDAS.includes(m.moneda) || (a.moneda && m.moneda !== a.moneda)) return false;
+    if (compraReembolsable_(m) || (!ingreso && !gasto) || !CONFIG.MONEDAS.includes(m.moneda) || (a.moneda && m.moneda !== a.moneda)) return false;
     if (a.tipo === 'Gastos' && !gasto || a.tipo === 'Ingresos' && !ingreso ||
         a.tipo === 'Ingreso Activo' && (!ingreso || m.tipo === 'Ingreso Pasivo') ||
         a.tipo === 'Ingreso Pasivo' && m.tipo !== 'Ingreso Pasivo') return false;
@@ -250,3 +251,37 @@ function api_detalleResumen(a) {
       .map(function (m) { return movimientoParaApp_(m, nombres); })
   };
 }
+
+/** El cargo de tarjeta permanece en el historial. Solo se excluye del gasto personal. */
+function compraReembolsable_(m) {
+  const notas = String(m.notas || '');
+  return m.medio === 'Tarjeta de Credito' && esGasto_(m.tipo) &&
+    /(?:^| · )Compra para \S/.test(notas) && !RE_DIVIDIDO_.test(notas);
+}
+
+(function () {
+  const personales = function (movs) { return (movs || leerMovimientos_()).filter(function (m) { return !compraReembolsable_(m); }); };
+  const resumen = resumenPeriodo_, series = seriesMensuales_, distribucion = distribucionIngresos_;
+  resumenPeriodo_ = function (periodo, fecha, movs, tasa) { return resumen(periodo, fecha, personales(movs), tasa); };
+  seriesMensuales_ = function (movs, tasa, n) { return series(personales(movs), tasa, n); };
+  distribucionIngresos_ = function (periodo, fecha, movs, tasa) { return distribucion(periodo, fecha, personales(movs), tasa); };
+  const presupuesto = obtenerEstadoPresupuestos_, fondo = fondoEmergencia_;
+  obtenerEstadoPresupuestos_ = function (fecha, movs) { return presupuesto(fecha, personales(movs)); };
+  fondoEmergencia_ = function (movs, tasa) { return fondo(personales(movs), tasa); };
+  const sinReembolsables = function (fn) { return function (args) {
+    const leer = leerMovimientos_;
+    leerMovimientos_ = function () { return personales(leer()); };
+    try { return fn(args); } finally { leerMovimientos_ = leer; }
+  }; };
+  api_plan = sinReembolsables(api_plan);
+  api_datosReporte = sinReembolsables(api_datosReporte);
+  api_recomendaciones = sinReembolsables(api_recomendaciones);
+  api_perfil = sinReembolsables(api_perfil);
+  api_analista = sinReembolsables(api_analista);
+  const detalle = api_detalleMovimiento;
+  api_detalleMovimiento = function (args) {
+    const m = detalle(args);
+    if (compraReembolsable_({ medio: m.medio, tipo: m.tipo, notas: m.notas })) m.reembolsable = true;
+    return m;
+  };
+})();
