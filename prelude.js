@@ -215,3 +215,38 @@ perfilNarrativa_ = function (o, arquetipo, hallazgos) {
     } finally { leerMovimientos_ = leer; }
   };
 })();
+
+
+/* Desglose local con el mismo corte contable que usa el resumen principal. */
+function api_detalleResumen(a) {
+  const desde = fecha_(a.desde), hasta = fecha_(a.hasta);
+  if (desde) desde.setHours(0, 0, 0, 0);
+  if (hasta) hasta.setHours(23, 59, 59, 999);
+  const ahora = new Date(), tasa = obtenerUltimaTasaReferencial_();
+  let ingresos = 0, gastos = 0;
+  const subcategorias = Object.create(null);
+  const filas = leerMovimientos_().filter(function (m) {
+    const ingreso = esIngreso_(m.tipo), gasto = esGasto_(m.tipo);
+    if ((!ingreso && !gasto) || !CONFIG.MONEDAS.includes(m.moneda) || (a.moneda && m.moneda !== a.moneda)) return false;
+    if (a.tipo === 'Gastos' && !gasto || a.tipo === 'Ingresos' && !ingreso ||
+        a.tipo === 'Ingreso Activo' && (!ingreso || m.tipo === 'Ingreso Pasivo') ||
+        a.tipo === 'Ingreso Pasivo' && m.tipo !== 'Ingreso Pasivo') return false;
+    const fecha = a.rango === '90' ? m.fecha : m.efectiva;
+    if ((desde && fecha < desde) || (hasta && fecha > hasta) || (a.rango === '90' && fecha > ahora)) return false;
+    if (a.categoria && (m.categoria || 'Sin categoría') !== a.categoria) return false;
+    const sub = String(m.subcategoria || '').trim() || 'Sin subcategoría';
+    if (a.subcategoria && sub !== a.subcategoria) return false;
+    const valor = a.moneda ? m.monto : convertirAPEN_(m.monto, m.moneda, tasa);
+    if (ingreso) ingresos += valor; else gastos += valor;
+    const x = subcategorias[sub] || (subcategorias[sub] = { sub: sub, total: 0, n: 0 });
+    x.total += valor; x.n++;
+    return true;
+  });
+  const nombres = mapaNombresCuentas_();
+  return {
+    ingresos: redondear_(ingresos), gastos: redondear_(gastos),
+    subcategorias: Object.values(subcategorias).sort(function (a, b) { return b.total - a.total; }),
+    items: filas.sort(function (a, b) { return b.efectiva - a.efectiva || numero_(b.id) - numero_(a.id); })
+      .map(function (m) { return movimientoParaApp_(m, nombres); })
+  };
+}
