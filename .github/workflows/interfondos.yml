@@ -1,0 +1,37 @@
+name: Actualizar valor cuota de Interfondos
+on:
+  schedule:
+    - cron: '27 2,14,22 * * *'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/interfondos.yml'
+      - 'scripts/actualizar-interfondos.py'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cotizaciones-interfondos
+
+jobs:
+  actualizar:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Publicar valores oficiales
+        run: |
+          python3 scripts/actualizar-interfondos.py "$RUNNER_TEMP/interfondos.json"
+          if git fetch origin refs/heads/cotizaciones; then
+            git switch -c cotizaciones FETCH_HEAD
+          else
+            git switch --orphan cotizaciones
+          fi
+          cp "$RUNNER_TEMP/interfondos.json" interfondos.json
+          git add interfondos.json
+          if git diff --cached --quiet; then
+            exit 0
+          fi
+          git -c user.name=github-actions -c user.email=41898282+github-actions[bot]@users.noreply.github.com commit -m "Actualizar valor cuota de Interfondos"
+          git push origin HEAD:refs/heads/cotizaciones
