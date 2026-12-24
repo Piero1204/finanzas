@@ -680,7 +680,7 @@ function poblarReglasCategorizacionIniciales(ss) {
 function registrarLog_(accion, detalle) {
   const hoja = getSS_().getSheetByName('Log');
   if (!hoja) return;
-  hoja.appendRow([new Date(), accion, detalle]);
+  hoja.appendRow([new Date(), ocultarSecretos_(accion), ocultarSecretos_(detalle)]);
 }
 
 /** Prueba rápida del bot: si no llega el mensaje, revisa token, chat id y Log */
@@ -1027,7 +1027,7 @@ function registrarPagoTarjeta(fechaCobro, cuentaId, fechaPago, tarjetaId) {
       fecha: fecha_(fechaPago) || new Date(), monto: -total, moneda: cuenta.moneda, cuentaId: cuentaId,
       descripcion: 'Pago tarjeta de crédito ' + tarjetaPorId_(tarjetaId).banco + ' (cobro ' + fechaISO_(cobro) + ')',
       categoria: 'Tarjeta de Credito', subcategoria: 'Pago de estado de cuenta',
-      notas: 'Pago de ' + filas.length + ' consumos. Los gastos ya se contaron al consumir.'
+      notas: 'Pago de ' + filas.length + ' consumos. Los gastos ya se contaron al consumir. · Consumos pagados #' + filas.map(function (n) { return datos[n - 1][0]; }).join(',')
     });
     filas.forEach(function (fila) { hoja.getRange(fila, 8).setValue('Pagado'); });
 
@@ -1428,8 +1428,8 @@ function procesarRecurrentesDelDia() {
       }
     } catch (e) {
       registrarLog_('ERROR Recurrente', 'Fila ' + (i + 1) + ' (' + fila[1] + '): ' + e.message);
-      enviarMensajeTelegram('⚠️ No pude procesar el recurrente *' + escaparMd_(fila[1]) + '*: ' + escaparMd_(e.message));
-      getHoja_('Recurrentes').getRange(i + 1, 12).setValue(hoy); // evita reintentar y avisar todos los días
+      avisarFalloRecurrente_(fila, hoy, e); // no se marca como hecho: se reintenta mañana
+      
     }
   }
 }
@@ -1452,6 +1452,7 @@ function registrarMovimientoRecurrente_(fila, numeroFila, hoy, diaEfectivo) {
   if (yaSeEjecutoEsteMes_(fila[11], hoy)) return;
 
   const fechaMov = new Date(hoy.getFullYear(), hoy.getMonth(), diaEfectivo, 12, 0);
+  if (preguntarSiRecurrenteRepetido_(fila, fechaMov)) { getHoja_('Recurrentes').getRange(numeroFila, 12).setValue(hoy); return; }
   if (fila[9] === '' || fila[9] === null) {
     // Sin cuenta = se paga con la tarjeta de crédito
     registrarConsumoTarjeta({ fecha: fechaMov, tipo: 'Gasto Fijo', monto: fila[3], moneda: fila[4], descripcion: fila[1] + ' (recurrente)', categoria: fila[6], subcategoria: fila[7], centroCosto: fila[8] });
@@ -1594,7 +1595,7 @@ function obtenerEstadoPresupuestos_(fechaRef, movs) {
 
     let gastado = 0;
     movs.forEach(function (m) {
-      if (esGasto_(m.tipo) && m.moneda === moneda && m.categoria === categoria &&
+      if (esGastoPropio_(m) && m.moneda === moneda && m.categoria === categoria &&
         (!subcategoria || m.subcategoria === subcategoria) && m.efectiva >= rango.inicio && m.efectiva <= rango.fin) gastado += m.monto;
     });
     resultado.push({ id: presupuestos[i][0], categoria: categoria, subcategoria: subcategoria, moneda: moneda, limite: limite, gastado: redondear_(gastado) });
@@ -1758,7 +1759,7 @@ function enviarMensajeTelegram(texto, botones) {
 }
 
 function enviarTextoTelegram_(texto, parseMode, botones) {
-  const payload = { chat_id: tgChat_(), text: texto };
+  const payload = { chat_id: tgChat_(), text: ocultarSecretos_(texto) };
   if (parseMode) payload.parse_mode = parseMode;
   if (botones && botones.length) {
     payload.reply_markup = { inline_keyboard: botones.map(function (fila) { return fila.map(function (b) { return { text: b.text, callback_data: b.data }; }); }) };
@@ -2215,7 +2216,7 @@ function analizarPeriodo_(rango, movs) {
   movs.forEach(function (m) {
     if (m.efectiva < rango.inicio || m.efectiva > rango.fin) return;
     const sec = claveTipo[m.tipo];
-    if (!sec || !totales[sec].hasOwnProperty(m.moneda)) return;
+    if (!sec || esCompraParaOtro_(m) || !totales[sec].hasOwnProperty(m.moneda)) return;
     secciones[sec].push(m);
     totales[sec][m.moneda] += m.monto;
     if (esGasto_(m.tipo)) {
@@ -2622,7 +2623,7 @@ function apiLlamar(nombre, args, token) {
     return { ok: true, data: JSON.parse(JSON.stringify(r === undefined ? null : r)) };
   } catch (e) {
     registrarLogSeguro_('ERROR api ' + nombre, e.message);
-    return { __error: e.message };
+    return { __error: ocultarSecretos_(e.message) };
   }
 }
 
@@ -2687,7 +2688,7 @@ function resumenPeriodo_(periodo, fechaRef, movs, tasa) {
       porMoneda[m.moneda].ingresos += m.monto; ingresosEq += eq;
       if (m.tipo === 'Ingreso Pasivo') ingPasivo += eq; else ingActivo += eq;
     }
-    else if (esGasto_(m.tipo)) {
+    else if (esGastoPropio_(m)) {
       porMoneda[m.moneda].egresos += m.monto; egresosEq += eq;
       const cat = m.categoria || 'Sin categoría';
       categorias[cat] = (categorias[cat] || 0) + eq;
@@ -2725,7 +2726,7 @@ function seriesMensuales_(movs, tasa, n) {
     CONFIG.MONEDAS.forEach(function (c) { pm[c] = { ingresos: 0, egresos: 0 }; });
     movs.forEach(function (m) {
       if (m.efectiva < rango.inicio || m.efectiva > rango.fin || !pm[m.moneda]) return;
-      if (esIngreso_(m.tipo)) pm[m.moneda].ingresos += m.monto; else if (esGasto_(m.tipo)) pm[m.moneda].egresos += m.monto;
+      if (esIngreso_(m.tipo)) pm[m.moneda].ingresos += m.monto; else if (esGastoPropio_(m)) pm[m.moneda].egresos += m.monto;
     });
     const etiqueta = Utilities.formatDate(ref, zona_(), 'yyyy-MM');
     serie.push({ mes: etiqueta, porMoneda: pm });
@@ -2849,7 +2850,7 @@ function api_categoria(args) {
   const desde = fecha_(args.desde) || new Date(hoy.getFullYear(), hoy.getMonth(), 1);
   const hastaD = fecha_(args.hasta) || hoy;
   const hasta = new Date(hastaD.getFullYear(), hastaD.getMonth(), hastaD.getDate(), 23, 59, 59, 999);
-  const de = function (m) { return tipo === 'Ingreso' ? esIngreso_(m.tipo) : esGasto_(m.tipo); };
+  const de = function (m) { return tipo === 'Ingreso' ? esIngreso_(m.tipo) : esGastoPropio_(m); };
   const catDe = function (m) { return String(m.categoria || '').trim() || 'Sin categoría'; };
   const reales = movimientosReales_(leerMovimientos_()).filter(de);
   let totalTipo = 0, total = 0, n = 0;
@@ -3667,7 +3668,9 @@ function editarMovimiento(id, c) {
     const marcaDiv = String(m.notas).match(/Dividido #\w+ \(total [\d.]+\)/);
     if (marcaDiv && !/Dividido #\w+ \(total [\d.]+\)/.test(t.notas)) t.notas = (t.notas ? t.notas + ' · ' : '') + marcaDiv[0];
 
+    t.notas = conservarMarcas_(m.notas, t.notas);
     const soloTexto = function () {
+      if (clase === 'tarjeta') sincronizarTextosTarjeta_(m, t);
       hoja.getRange(m.fila, M.CENTRO + 1, 1, 8).setValues([[t.centro, t.categoria, t.subcategoria, t.descripcion, m.medio, t.sunat, m.origen, t.notas]]);
     };
 
@@ -3799,8 +3802,9 @@ function eliminarMovimiento(id) {
         if (fechaCobro) {
           const hojaT = getHoja_('TarjetaCredito');
           const datos = hojaT.getDataRange().getValues();
+          const delPago = consumosDelPago_(datos.slice(1), m, mapaFilaTarjeta_());
           for (let i = 1; i < datos.length; i++) {
-            if (String(datos[i][7]).trim() === 'Pagado' && fechaISO_(datos[i][6]) === fechaCobro && String(datos[i][4]).trim() === m.moneda) {
+            if (String(datos[i][7]).trim() === 'Pagado' && fechaISO_(datos[i][6]) === fechaCobro && String(datos[i][4]).trim() === m.moneda && delPago.indexOf(datos[i]) !== -1) {
               hojaT.getRange(i + 1, 8).setValue('Pendiente');
             }
           }
@@ -3999,7 +4003,7 @@ function actualizarCotizaciones_(tickers, maxEdadMin) {
       if (!q) return;
       const fila = [t, q.precio, q.moneda, q.nombre, q.cambioPct, ahora, q.previo];
       if (cache[t]) hoja.getRange(cache[t].fila, 1, 1, 7).setValues([fila]);
-      else hoja.appendRow(fila);
+      else guardarCotizacionNueva_(hoja, t, fila);
       cache[t] = { fila: cache[t] ? cache[t].fila : 0, ticker: t, precio: q.precio, moneda: q.moneda, nombre: q.nombre, cambioPct: q.cambioPct, fecha: ahora, previo: q.previo };
     } catch (e) { registrarLog_('Cotizaciones', t + ': ' + e.message); }
   });
@@ -4014,7 +4018,8 @@ function valorInversionesPEN_(tasa, cotizaciones) {
   Object.keys(pos).forEach(function (t) {
     const p = pos[t];
     if (p.cantidad <= 0) return;
-    const precio = cot[t] && cot[t].precio > 0 ? cot[t].precio : (p.costo / p.cantidad);
+    const c = cotizacionEnMoneda_(cot[t], p.moneda, tasa);
+    const precio = c && c.precio > 0 ? c.precio : (p.costo / p.cantidad);
     total += convertirAPEN_(precio * p.cantidad, p.moneda, tasa);
   });
   return redondear_(total);
@@ -4041,7 +4046,7 @@ function resumenInversiones_(refrescar) {
     divPEN += convertirAPEN_(p.dividendos, p.moneda, tasa);
     realizadoPEN += convertirAPEN_(p.realizado, p.moneda, tasa);
     if (p.cantidad <= 0) return;
-    const c = cot[t];
+    const c = cotizacionEnMoneda_(cot[t], p.moneda, tasa);
     const tienePrecio = c && c.precio > 0;
     if (!tienePrecio) sinCotizacion.push(t);
     const precio = tienePrecio ? c.precio : p.costo / p.cantidad;
@@ -4613,7 +4618,7 @@ function ejecutarAccionesIA_(acciones) {
       const monto = validarMonto_(a.monto);
       const moneda = validarMoneda_(a.moneda || 'PEN');
       let tj = a.tarjeta ? tarjetaPorNombre_(a.tarjeta) : null;
-      let cuenta = null;
+      let cuenta = a.cuentaId ? obtenerCuenta_(a.cuentaId) : null;
       if (a.cuenta && !tj) {
         tj = tarjetaPorNombre_(a.cuenta);
         if (!tj) { cuenta = cuentaPorNombre_(a.cuenta, moneda); if (cuenta) { medio = cuenta.tipo === 'Efectivo' ? 'Efectivo' : 'Debito'; } }
@@ -5189,6 +5194,7 @@ function distribucionIngresos_(periodo, fechaRef, movs, tasa) {
     if (m.efectiva < rango.inicio || m.efectiva > rango.fin) return;
     const eq = convertirAPEN_(m.monto, m.moneda, tasa);
     if (esIngreso_(m.tipo)) ingresos += eq;
+    else if (esCompraParaOtro_(m)) return;
     else if (m.tipo === 'Gasto Personal' || m.tipo === 'Gasto Fijo') personal += eq;
     else if (m.tipo === 'Gasto Inversion') gastoInv += eq;
     else if (m.tipo === 'Transferencia' && m.categoria === 'Inversiones') bolsaNeta += -eq;
@@ -5621,7 +5627,8 @@ function api_historialPortafolio(a) {
   const tickers = Object.keys(pos).filter(function (t) { return pos[t].cantidad > 0; });
   const tasa = obtenerUltimaTasaReferencial_();
   const cacheP = CacheService.getScriptCache();
-  const firma = 'hp_' + rango + '_' + tickers.slice().sort().join(',') + '_' + ops.length;
+  const cotH = leerCotizaciones_();
+  const firma = 'hp2_' + rango + '_' + tickers.slice().sort().join(',') + '_' + ops.length;
   try { const g = cacheP.get(firma); if (g) return JSON.parse(g); } catch (e) { /* sin caché */ }
   const hp = historialesParalelo_(tickers, rango);
   const series = hp.series, fallidos = hp.fallidos;
@@ -5643,7 +5650,7 @@ function api_historialPortafolio(a) {
       const precio = s[idx[t]][1];
       let q = 0;
       ops.forEach(function (o) { if (o.ticker !== t || o.fecha.getTime() > ts) return; if (o.operacion === 'Compra') { q += o.cantidad; invertido += convertirAPEN_(o.cantidad * o.precio, o.moneda, tasa); } else if (o.operacion === 'Venta') { q -= o.cantidad; invertido -= convertirAPEN_(o.cantidad * o.precio, o.moneda, tasa); } });
-      valor += convertirAPEN_(Math.max(0, q) * precio, pos[t].moneda, tasa);
+      valor += convertirAPEN_(Math.max(0, q) * precio, monedaPrecio_(cotH[t], pos[t].moneda), tasa);
     });
     puntos.push([ts, redondear_(valor), redondear_(invertido)]);
   });
@@ -5721,7 +5728,7 @@ function revisarAccionesAlertas() {
     Object.keys(hechas).forEach(function (k) { if (String(hechas[k]).indexOf(hoyISO) !== 0) delete hechas[k]; });
 
     tickers.forEach(function (t) {
-      const c = cot[t];
+      const c = cotizacionEnMoneda_(cot[t], pos[t].moneda, obtenerUltimaTasaReferencial_());
       if (!c || !(c.precio > 0) || Math.abs(c.cambioPct) < umbral) return;
       const dir = c.cambioPct > 0 ? 'sube' : 'baja';
       if (hechas[t] === hoyISO + '|' + dir) return;
@@ -6517,7 +6524,7 @@ function fondoEmergencia_(movs, tasa) {
   const hoy = new Date();
   let gastos = 0;
   const ini = new Date(hoy.getFullYear(), hoy.getMonth() - 3, 1), fin = new Date(hoy.getFullYear(), hoy.getMonth(), 1);
-  movs.forEach(function (m) { if (esGasto_(m.tipo) && m.efectiva >= ini && m.efectiva < fin) gastos += convertirAPEN_(m.monto, m.moneda, tasa); });
+  movs.forEach(function (m) { if (esGastoPropio_(m) && m.efectiva >= ini && m.efectiva < fin) gastos += convertirAPEN_(m.monto, m.moneda, tasa); });
   const mensual = gastos / 3;
   let liquido = 0;
   const cu = leerHoja_('Cuentas');
@@ -6609,7 +6616,7 @@ function api_plan() {
   const pers = {}, inv = {};
   let bolsaNeta = 0;
   movs.forEach(function (m) {
-    if (m.efectiva < rango.inicio || m.efectiva > rango.fin) return;
+    if (m.efectiva < rango.inicio || m.efectiva > rango.fin || esCompraParaOtro_(m)) return;
     const eq = convertirAPEN_(m.monto, m.moneda, tasa);
     const cat = String(m.categoria || '').trim() || 'Sin categoría';
     if (m.tipo === 'Gasto Personal' || m.tipo === 'Gasto Fijo') pers[cat] = (pers[cat] || 0) + eq;
@@ -6676,7 +6683,7 @@ function api_metasAhorro() {
     let gastado = 0;
     if (cat) {
       movs.forEach(function (m) {
-        if (esGasto_(m.tipo) && String(m.categoria || '').trim() === cat && (!creada || m.efectiva >= creada)) gastado += deAPEN_(convertirAPEN_(m.monto, m.moneda, tasa), moneda, tasa);
+        if (esGastoPropio_(m) && String(m.categoria || '').trim() === cat && (!creada || m.efectiva >= creada)) gastado += deAPEN_(convertirAPEN_(m.monto, m.moneda, tasa), moneda, tasa);
       });
     }
     gastado = redondear_(gastado);
@@ -6989,7 +6996,7 @@ function anaBase_() {
   const lista = [];
   leerMovimientos_().forEach(function (m) {
     if (m.efectiva > ahora) return;
-    const g = esGasto_(m.tipo), i = esIngreso_(m.tipo);
+    const g = esGastoPropio_(m), i = esIngreso_(m.tipo);
     if (!g && !i) return;
     lista.push({
       id: m.id, f: m.efectiva, ing: i, tipo: m.tipo, cat: String(m.categoria || 'Sin categoría'), sub: String(m.subcategoria || ''),
@@ -7760,7 +7767,7 @@ function revisarCorreosBancarios() {
         if (correoYaProcesado_(id) || m.getDate().getTime() < desde || usadas >= 8) return;
         marcarCorreoProcesado_(id); // se marca antes: si dos revisiones se cruzan, ninguna lo procesa dos veces
         try { if (procesarCorreoBancario_(m)) usadas++; }
-        catch (e) { registrarLog_('ERROR Correo', m.getSubject() + ': ' + e.message); }
+        catch (e) { usadas++; reintentarCorreo_(id, m.getSubject(), e); registrarLog_('ERROR Correo', m.getSubject() + ': ' + e.message); }
       });
       if (h.getMessages().every(function (m) { return correoYaProcesado_(m.getId()); })) h.addLabel(etiqueta);
     });
@@ -7820,4 +7827,216 @@ function interpretarCorreoIA_(de, asunto, cuerpo, fechaCorreo) {
   return interpretarMensajeIA_(texto, null);
 }
 
+/* ==== 34_Correcciones.gs ==== */
+/**
+ * ============================================================
+ * CORRECCIONES — reglas compartidas por varios módulos
+ * ============================================================
+ */
 
+// ---------------- Compras para otra persona ----------------
+/** Consumo de tarjeta que otra persona te devuelve: ya figura "por cobrar", así que no es gasto tuyo */
+function esCompraParaOtro_(m) {
+  if (m.medio !== 'Tarjeta de Credito' || String(m.categoria) === 'Intereses y comisiones') return false; // los intereses sí los pagas tú
+  const para = String(m.notas || '').match(/(?:^|· )Compra para ([^·]+)/);
+  return !!para && esDeudorConocido_(para[1]);
+}
+
+/** ¿Hay algún préstamo a nombre de esa persona? Evita confundir una nota tuya como "Compra para la casa" */
+var DEUDORES_MEM_ = null;
+function esDeudorConocido_(nombre) {
+  if (!DEUDORES_MEM_) {
+    DEUDORES_MEM_ = {};
+    leerHoja_('PrestamosOtorgados').slice(1).forEach(function (f) { if (f[0] !== '') DEUDORES_MEM_[normNombre_(f[1])] = true; });
+  }
+  return DEUDORES_MEM_[normNombre_(nombre)] === true;
+}
+
+/** Gasto que de verdad es tuyo (para resúmenes, presupuestos y reportes) */
+function esGastoPropio_(m) {
+  return esGasto_(m.tipo) && !esCompraParaOtro_(m);
+}
+
+// ---------------- Notas ----------------
+/** Al editar las notas conserva las marcas internas que unen el movimiento con tarjetas, préstamos, cuotas, etc. */
+function conservarMarcas_(antes, despues) {
+  let texto = String(despues || '');
+  const marcas = String(antes || '').match(
+    /Ref\. \w+ #\w+|Traspaso #\w+|Inversion #\w+|Cuotas #\w+ \(\d+\/\d+\)|Dividido #\w+ \(total [\d.]+\)|Recurrente #\w+|Consumos pagados #[\w,]+|Desde correo|Compra para [^·]+/g) || [];
+  marcas.map(function (x) { return x.trim(); }).forEach(function (marca) {
+    const exacta = new RegExp(marca.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '(?![\\w,])');
+    if (!exacta.test(texto)) texto = texto ? texto + ' · ' + marca : marca;
+  });
+  return texto;
+}
+
+/** Copia a la hoja TarjetaCredito los textos editados en el movimiento (no toca montos, fechas ni estado) */
+function sincronizarTextosTarjeta_(m, t) {
+  const tid = extraerRef_(m.notas, /Ref\. TarjetaCredito #(\d+)/);
+  const f = tid ? buscarFilaPorId_('TarjetaCredito', tid) : null;
+  if (!f) return;
+  const hoja = getHoja_('TarjetaCredito');
+  hoja.getRange(f.numeroFila, 3).setValue(t.descripcion);
+  hoja.getRange(f.numeroFila, 10, 1, 4).setValues([[t.sunat, t.centro, t.categoria, t.subcategoria]]);
+}
+
+// ---------------- Pago de tarjeta ----------------
+/**
+ * Consumos (filas de TarjetaCredito) que cubrió ese pago. Los pagos nuevos guardan los IDs exactos.
+ * En los antiguos se usa la tarjeta de la descripción, salvo que el número de consumos indique que pagó varias.
+ */
+function consumosDelPago_(datos, m, mapaTj) {
+  const ids = String(m.notas || '').match(/.*Consumos pagados #([\w,]+)/s); // la última: la completa
+  if (ids) {
+    const lista = ids[1].split(',');
+    return datos.filter(function (f) { return lista.indexOf(String(f[0])) !== -1; });
+  }
+  const cobro = extraerRef_(m.descripcion, /cobro (\d{4}-\d{2}-\d{2})/);
+  const delCobro = datos.filter(function (f) {
+    return String(f[7]).trim() === 'Pagado' && fechaISO_(f[6]) === cobro && String(f[4]).trim() === m.moneda;
+  });
+  const banco = extraerRef_(m.descripcion, /^Pago tarjeta de crédito (.+) \(cobro /);
+  const deEsaTarjeta = delCobro.filter(function (f) { return tarjetaPorId_(mapaTj[String(f[0])]).banco === banco; });
+  const cuantos = Number(extraerRef_(m.notas, /Pago de (\d+) consumos/));
+  return !deEsaTarjeta.length || (cuantos && cuantos !== deEsaTarjeta.length && cuantos === delCobro.length) ? delCobro : deEsaTarjeta;
+}
+
+// ---------------- Cotizaciones ----------------
+/** Pasa la cotización a la moneda de tu posición. Si viene en una moneda sin tipo de cambio devuelve null (se usa el costo) */
+function cotizacionEnMoneda_(c, moneda, tasa) {
+  if (!c || !c.moneda || c.moneda === moneda) return c;
+  if (CONFIG.MONEDAS.indexOf(c.moneda) === -1) return null;
+  const pasar = function (x) { return deAPEN_(convertirAPEN_(x, c.moneda, tasa), moneda, tasa); };
+  return Object.assign({}, c, { precio: pasar(c.precio), previo: pasar(c.previo), moneda: moneda });
+}
+
+/** Moneda en la que Yahoo da los precios de un ticker (o la de tu posición si no se sabe) */
+function monedaPrecio_(c, moneda) {
+  return c && CONFIG.MONEDAS.indexOf(c.moneda) !== -1 ? c.moneda : moneda;
+}
+
+/** Agrega una cotización nueva; si otra ejecución ya creó la fila, la actualiza en vez de duplicarla */
+function guardarCotizacionNueva_(hoja, ticker, fila) {
+  conLock_(function () {
+    const n = hoja.getLastRow();
+    const actuales = n > 1 ? hoja.getRange(2, 1, n - 1, 1).getValues() : [];
+    for (let i = 0; i < actuales.length; i++) {
+      if (String(actuales[i][0]).toUpperCase() === ticker) { hoja.getRange(i + 2, 1, 1, fila.length).setValues([fila]); return; }
+    }
+    hoja.appendRow(fila);
+  });
+}
+
+// ---------------- Recurrentes ----------------
+/** Si el gasto recurrente parece ya registrado (correo, Telegram o a mano) no lo repite: te pregunta. true = quedó en pregunta */
+function preguntarSiRecurrenteRepetido_(fila, fechaMov) {
+  const monto = validarMonto_(fila[3]), moneda = validarMoneda_(fila[4]);
+  const dup = posibleDuplicado_(monto, moneda, fechaMov, true);
+  if (!dup) return false;
+  const cuenta = fila[9] === '' || fila[9] === null ? null : obtenerCuenta_(fila[9]); // sin cuenta = tarjeta de crédito
+  if (!cuenta && fila[9]) throw new Error('la cuenta configurada ya no existe.');
+  const k = guardarAccionPendiente_({
+    accion: 'registrar', tipo: 'gasto', clase: 'fijo', monto: monto, moneda: moneda, descripcion: fila[1] + ' (recurrente)',
+    categoria: fila[6], subcategoria: fila[7], fecha: fechaISO_(fechaMov), notas: 'Recurrente #' + fila[0],
+    medio: !cuenta ? 'tarjeta' : (cuenta.tipo === 'Efectivo' ? 'efectivo' : 'debito'), cuentaId: cuenta ? cuenta.id : ''
+  });
+  const enviado = enviarMensajeTelegram('🔁 Hoy toca *' + escaparMd_(fila[1]) + '* (' + formatoMonto_(monto, moneda) + '), pero parece que ya lo tienes: "' +
+    escaparMd_(dup.descripcion) + '" del ' + fechaISO_(dup.fecha) + '. ¿Es el mismo?',
+    [[{ text: '✅ Es el mismo', data: 'pend:no:' + k }, { text: '➕ Registrar aparte', data: 'pend:si:' + k }]]);
+  if (enviado === false) { tomarAccionPendiente_(k); throw new Error('parece repetido y no pude preguntarte por Telegram.'); }
+  return true;
+}
+
+/** Un recurrente que falla se reintenta cada día; el aviso por Telegram llega una sola vez al mes */
+function avisarFalloRecurrente_(fila, hoy, error) {
+  const props = PropertiesService.getScriptProperties();
+  const clave = 'RECERR_' + fila[0], mes = hoy.getFullYear() + '-' + (hoy.getMonth() + 1);
+  if (props.getProperty(clave) === mes) return;
+  props.setProperty(clave, mes);
+  enviarMensajeTelegram('⚠️ No pude procesar el recurrente *' + escaparMd_(fila[1]) + '*: ' + escaparMd_(error.message) + '\nLo intentaré de nuevo mañana.');
+}
+
+// ---------------- Correos del banco ----------------
+/** Un correo que falló vuelve a la cola. Tras varios intentos se deja y te avisa para que lo registres a mano */
+function reintentarCorreo_(id, asunto, error) {
+  const props = PropertiesService.getScriptProperties();
+  let fallos = {};
+  try { fallos = JSON.parse(props.getProperty('CORREO_FALLOS') || '{}'); } catch (e) { fallos = {}; }
+  const n = (fallos[id] || 0) + 1;
+  // Se revisa cada 15 minutos. Si la IA está sin cuota se insiste un día entero; otros errores, 5 veces
+  const maximo = /cuota|saturad/i.test(error.message) ? 96 : 5;
+  if (n < maximo) {
+    fallos[id] = n;
+    props.setProperty('CORREO_HECHOS', String(prop_('CORREO_HECHOS') || '').split(',').filter(function (x) { return x && x !== id; }).join(','));
+  } else {
+    delete fallos[id];
+    enviarMensajeTelegram('📧 No pude leer este correo del banco: "' + escaparMd_(asunto) + '". Si fue un movimiento, regístralo a mano.');
+  }
+  const claves = Object.keys(fallos).slice(-50), limpio = {};
+  claves.forEach(function (k) { limpio[k] = fallos[k]; });
+  props.setProperty('CORREO_FALLOS', JSON.stringify(limpio));
+}
+
+/* ==== 35_Seguridad.gs ==== */
+function ocultarSecretos_(texto) {
+  const oculto = '[OCULTO]';
+  let resultado;
+  try {
+    resultado = texto == null ? '' : String(texto);
+  } catch (_) {
+    return '';
+  }
+
+  const valores = new Set();
+  for (const clave of [
+    'TELEGRAM_BOT_TOKEN', 'TELEGRAM_WEBHOOK_SECRET', 'ANTHROPIC_API_KEY',
+    'GEMINI_API_KEY', 'SESSION_SECRET'
+  ]) {
+    try {
+      const valor = prop_(clave, '');
+      if (typeof valor !== 'string' || valor.length < 8) continue;
+      valores.add(valor);
+      valores.add(encodeURIComponent(valor));
+    } catch (_) {
+      // Si falla la lectura o la codificación, la limpieza continúa.
+    }
+  }
+
+  const literales = [...valores].sort((a, b) => b.length - a.length)
+    .map(valor => valor.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+  const patrones = [
+    '([?&](?:tg|key|token|api_key|access_token)=)[^&#\\s"<>]+',
+    '\\d+(?::|%3[aA])[A-Za-z0-9_-]{20,}',
+    'AIza[A-Za-z0-9_-]{35,}',
+    'sk-ant-[A-Za-z0-9_-]{8,}'
+  ];
+  const reemplazar = (_, parametro) => (parametro || '') + oculto;
+  try {
+    return resultado.replace(
+      new RegExp(['\\[OCULTO\\]', ...literales, ...patrones].join('|'), 'g'),
+      reemplazar
+    );
+  } catch (_) {
+    return resultado.replace(new RegExp(patrones.join('|'), 'g'), reemplazar);
+  }
+}
+
+function limpiarSecretosDelLog() {
+  const hoja = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('Log');
+  let limpiadas = 0;
+  if (hoja) {
+    const rango = hoja.getDataRange();
+    const valores = rango.getValues();
+    const formulas = rango.getFormulas();
+    valores.forEach((fila, i) => fila.forEach((valor, j) => {
+      if (typeof valor !== 'string' || formulas[i][j]) return;
+      const limpio = ocultarSecretos_(valor);
+      if (limpio === valor) return;
+      // Conserva como texto un valor que Sheets podría interpretar al escribirlo.
+      rango.getCell(i + 1, j + 1).setValue(/^[=']/.test(limpio) ? "'" + limpio : limpio);
+      limpiadas++;
+    }));
+  }
+  Logger.log(limpiadas);
+  return limpiadas;
+}
