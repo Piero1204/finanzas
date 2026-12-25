@@ -186,7 +186,7 @@ perfilNarrativa_ = function (o, arquetipo, hallazgos) {
     'Distingue lo observado de las hipótesis y propone un experimento de una semana que pueda confirmar o refutar la interpretación. ' +
     'Responde solo JSON con titulo, resumen (3 a 5 frases), habitos (hasta tres textos sobre evidencia, hipótesis y alternativa) y siguiente_paso.';
   const evidencia = { arquetipo: arquetipo, indicadores: o.indicadores, mensual: o.mensual, hallazgos: hallazgos };
-  return extraerJSON_(iaTexto_(instrucciones, JSON.stringify(evidencia), 1500));
+  return iaJSON_(instrucciones, JSON.stringify(evidencia), 1500);
 };
 
 /* Los detalles abiertos desde el resumen usan la fecha contable del mismo resumen. */
@@ -254,9 +254,7 @@ function api_detalleResumen(a) {
 
 /** El cargo de tarjeta permanece en el historial. Solo se excluye del gasto personal. */
 function compraReembolsable_(m) {
-  const notas = String(m.notas || '');
-  return m.medio === 'Tarjeta de Credito' && esGasto_(m.tipo) &&
-    /(?:^| · )Compra para \S/.test(notas) && !RE_DIVIDIDO_.test(notas);
+  return esGasto_(m.tipo) && !RE_DIVIDIDO_.test(String(m.notas || '')) && esCompraParaOtro_(m);   // misma regla que la hoja (los intereses sí son gasto tuyo)
 }
 
 (function () {

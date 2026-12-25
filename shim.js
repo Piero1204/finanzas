@@ -117,6 +117,7 @@
 
   // ---------- Caché y propiedades ----------
   const cacheM = {};
+  G.__cache = cacheM;
   G.CacheService = { getScriptCache: function () { return {
     get: function (k) { const e = cacheM[k]; if (!e) return null; if (e.x && e.x < Date.now()) { delete cacheM[k]; return null; } return e.v; },
     put: function (k, v, s) { cacheM[k] = { v: String(v), x: s ? Date.now() + s * 1000 : 0 }; },

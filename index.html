@@ -18,7 +18,7 @@
 <script src="jspdf.umd.min.js"></script>
 <script src="jspdf.plugin.autotable.min.js"></script>
 <script>(function(){
-window.LOCAL_MODE=true;window.APP_VER='20261224-1';
+window.LOCAL_MODE=true;window.APP_VER='20261224-2';
 let w=null,n=0;const pend={};
 try{
   w=new Worker('worker.js?v='+window.APP_VER);
@@ -29,10 +29,11 @@ window.LOCALAPI=function(op,a){return new Promise(function(ok,no){if(!w){no(new 
 window.ANALYSISAPI=function(nombre,args,token){return new Promise(function(ok,no){
   const w=new Worker('worker.js?v='+window.APP_VER+'&consulta=1');
   const terminar=function(fn,dato){clearTimeout(tm);w.terminate();fn(dato)};
-  const tm=setTimeout(function(){terminar(no,new Error('El análisis tardó demasiado. Intenta de nuevo.'))},65000);
-  w.onmessage=function(e){const m=e.data;if(m.id!==1)return;terminar(m.err?no:ok,m.err?new Error(m.err):m.res)};
+  const tm=setTimeout(function(){terminar(no,new Error('El análisis tardó demasiado. Intenta de nuevo.'))},100000);
+  let cache={};try{cache=JSON.parse(localStorage.getItem('iaMem')||'{}')}catch(e){}
+  w.onmessage=function(e){const m=e.data;if(m.id!==1)return;if(m.cache)try{localStorage.setItem('iaMem',JSON.stringify(m.cache))}catch(x){}terminar(m.err?no:ok,m.err?new Error(m.err):m.res)};
   w.onerror=function(e){terminar(no,new Error(e.message||'No se pudo iniciar el análisis.'))};
-  w.postMessage({id:1,op:'llamar',a:{nombre:nombre,args:args,token:token}});
+  w.postMessage({id:1,op:'llamar',cache:cache,a:{nombre:nombre,args:args,token:token}});
 })};
 function runner(){let s,f;const o={withSuccessHandler:function(x){s=x;return o},withFailureHandler:function(x){f=x;return o},apiLlamar:function(nombre,args,token){LOCALAPI('llamar',{nombre:nombre,args:args,token:token}).then(s,f)}};return o}
 window.LOCALRUN=runner;
@@ -466,7 +467,7 @@ function progreso(texto){
   return '<div class="proceso" role="status">'+esc(texto)+'<progress aria-label="'+esc(texto)+'"></progress></div>'
 }
 async function apiAnalisis(nombre,args){
-  const temporal=/^Gemini respondió (500|502|503|504):/;
+  const temporal=/^Gemini respondió (500|502|503|504):|límite por minuto/;
   for(let intento=0;intento<2;intento++){
     const r=await window.ANALYSISAPI(nombre,args||{},TOKEN);
     if(r?.__auth)throw new Error('La sesión local terminó. Vuelve a iniciar sesión.');
@@ -474,7 +475,7 @@ async function apiAnalisis(nombre,args){
       if(r?.__error)throw new Error(r.__error);
       return r?.data
     }
-    if(intento===0)await new Promise(resolve=>setTimeout(resolve,950));
+    if(intento===0)await new Promise(resolve=>setTimeout(resolve,/límite por minuto/.test(r?.__error||r?.data?.error||'')?20000:950));
     else{
       const mensaje='Gemini está temporalmente saturado. Intenta otra vez en unos minutos.';
       if(r.data)return Object.assign({},r.data,{error:mensaje});
@@ -1168,7 +1169,7 @@ function formMov(modo,pre){
       return
     }
     hacer(e.currentTarget,async()=>{const r=await api(operacion,datos);
-      if(rec){const f=pd(val('mFecha'))||new Date();try{await api('guardarRecurrente',{token:T+'r',descripcion:val('mDesc').trim()||val('mSub')||val('mCat')||'Suscripción',tipo:'Gasto',monto:val('mMonto'),moneda,dia:f.getDate(),categoria:val('mCat'),subcategoria:val('mSub'),cuentaId:medio==='Tarjeta'?'':cuentaId,ultima:val('mFecha')})}catch(x){toast('Se registró el gasto, pero no pude programar la repetición: '+x.message,true)}}
+      if(rec){const f=pd(val('mFecha'))||new Date();try{await api('guardarRecurrente',{token:T+'r',descripcion:val('mDesc').trim()||val('mSub')||val('mCat')||'Suscripción',tipo:'Gasto',monto:val('mMonto'),moneda,dia:f.getDate(),categoria:val('mCat'),subcategoria:val('mSub'),cuentaId:medio==='Tarjeta'?'':cuentaId,tarjetaId:medio==='Tarjeta'?tjId:undefined,ultima:val('mFecha')})}catch(x){toast('Se registró el gasto, pero no pude programar la repetición: '+x.message,true)}}
       return r},null).then(r=>{if(rec)setTimeout(()=>toast('Registrado y se repetirá cada mes ✓'),1200);cerrarSheet();if(dividir&&r&&r.personas){toast('Dividido: tu parte '+fm(r.yo,moneda)+' · te deben '+fm(r.total-r.yo,moneda)+' ✓');if(S.tab==='movs')cargarMovs(true);return}toast(nombreOtro?(modoOtro==='devuelve'?'Anotado: '+nombreOtro+' te debe '+fm(Number(String(datos.monto).replace(',','.')),moneda)+' ✓':'Registrado como regalo ✓'):(r&&r.programado||prog?'Programado ✓':(r&&r.cuotas>1?'Registrado en '+r.cuotas+' cuotas de '+fm(r.cuota,moneda)+' ✓':'Registrado ✓')));if(nombreOtro&&modoOtro==='devuelve')cargar(true)}).catch(()=>{});
   });
   if(pre&&pre.tipoGasto){const bt=document.querySelector('#sgTipo button[data-v="'+pre.tipoGasto+'"]');if(bt)bt.click()}
@@ -1264,7 +1265,7 @@ async function detalleMov(id){
     bind('dmDeb',()=>sPrestamos('deben'));
     bind('dmO',()=>formParaOtro(m));
     bind('dmDX',e=>{if(!confirm('Se quitarán las deudas de '+m.division.personas.map(p=>p.nombre).join(', ')+' y el gasto vuelve a ser de '+fm(m.division.total,m.moneda)+'. ¿Continuar?'))return;hacer(e.currentTarget,()=>api('eliminarDivision',{token:tok(),id:m.id}),'División deshecha').then(r=>{if(r?.pendienteEnvio)cerrarSheet();else{if(S.tab==='movs')cargarMovs(true);detalleMov(m.id)}}).catch(()=>{})});
-    bind('dmX',e=>{if(!confirm(m.division?'Este gasto está dividido. Se eliminará también lo que te deben '+m.division.personas.map(p=>p.nombre).join(', ')+'. ¿Continuar?':'¿Eliminar este movimiento? Se revertirá su efecto en el saldo.'))return;hacer(e.currentTarget,()=>api('eliminarMovimiento',{token:tok(),id:m.id}),'Eliminado').then(()=>{cerrarSheet();if(S.tab==='movs')cargarMovs(true)}).catch(()=>{})});
+    bind('dmX',e=>{if(!confirm(m.division?'Este gasto está dividido. Se eliminará también lo que te deben '+m.division.personas.map(p=>p.nombre).join(', ')+'. ¿Continuar?':m.reembolsable?'¿Eliminar esta compra? También se quitará lo que te deben por ella.':'¿Eliminar este movimiento? Se revertirá su efecto en el saldo.'))return;hacer(e.currentTarget,()=>api('eliminarMovimiento',{token:tok(),id:m.id}),'Eliminado').then(()=>{cerrarSheet();if(S.tab==='movs')cargarMovs(true)}).catch(()=>{})});
   }catch(e){if(e.message!=='auth'){b.innerHTML='<div class="empty">'+esc(e.message)+'</div>'}}
 }
 function formEditarMov(m){
@@ -1384,7 +1385,7 @@ async function sCategoria(cat,tipo,rango,moneda){
   const b=abrirSheet(cat,'<div class="sk" style="height:120px"></div><div class="sk"></div>',{full:true});
   let r,l;
   const filtro=tipo==='Ingreso'?'Ingresos':'Gastos';
-  const params=rango==='todo'?{}:{desde,hasta};
+  const params={desde,hasta};
   try{[r,l]=await Promise.all([api('categoria',{categoria:cat,tipo,desde,hasta,moneda}),api('detalleResumen',Object.assign({categoria:cat,tipo:filtro,rango,moneda},params))])}
   catch(e){if(e.message!=='auth')b.innerHTML='<div class="empty">'+esc(e.message)+'</div>';return}
   const c=moneda|| (S.resCur==='DET'?'PEN':S.resCur);
@@ -1598,12 +1599,15 @@ function formObjetivos(){
 }
 
 /* ================= asesor (chat) ================= */
-function fmtChat(t){return esc(t).replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/^[-•] (.+)$/gm,'• $1').replace(/\n/g,'<br>')}
+function fmtChat(t){return esc(t).replace(/^#{1,6} +(.+)$/gm,'<b>$1</b>').replace(/^\* (.+)$/gm,'• $1').replace(/\*\*(.+?)\*\*/g,'<b>$1</b>').replace(/^[-•] (.+)$/gm,'• $1').replace(/\n/g,'<br>')}
 async function respuestaAnalistaLocal(pregunta){
   const q=pregunta.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
   const comparar=/vs\.|compar|mes pasado/.test(q);
   if(/^saldo(?: total)?$/.test(q))return 'El saldo total de tus cuentas es '+fm(conv(S.d.patrimonio.cuentas,S.cur),S.cur)+'.';
   if(!/ingres|gan|gast|ahorr|categoria|en que/.test(q)||/simul|puedo|suscripcion|anomali|movimientos raros|prestam|deuda/.test(q))return '';
+  // solo responde lo que entiende completo: si nombra una categoría, un día o un comercio, no inventa otra respuesta
+  const sabe=new Set('en que gasto gaste gastado gastos mas cuanto he ingreso ingrese ingresos ingresaron gano gane ganancia ahorro ahorre ahorrado como voy vs con contra comparado comparar el la los las de del mi mis yo este esta mes pasado ano anio ultimos 90 dias categoria y es fue son total'.split(' '));
+  if(q.replace(/[^a-z0-9]+/g,' ').trim().split(' ').some(w=>!sabe.has(w)))return '';
   const rango=/90 dias/.test(q)?'90':/este ano|anio/.test(q)?'anio':'mes';
   const f=n=>fm(conv(n,S.cur),S.cur);
   const desdeHasta=limitesResumen(rango);
@@ -1627,7 +1631,7 @@ function sAsesor0(pregunta){
   const b=abrirSheet('Analista financiero','<div id="chL" style="min-height:260px;max-height:55vh;overflow:auto"></div><div class="chips" id="chS" style="margin:8px 0"></div><div style="display:flex;gap:8px"><input id="chI" placeholder="Pregunta lo que quieras sobre tu dinero…" autocomplete="off" style="flex:1"><button class="btn" id="chB" style="margin:0;width:auto;padding:0 18px">'+ic('send')+'</button></div><div class="bn">Calcula con tus movimientos reales y te explica el resultado. Solo analiza: no modifica nada. Las proyecciones son estimaciones, no garantías.</div>',{full:true});
   const L=$('#chL');
   const pintar=()=>{
-    L.innerHTML=S.chat.length?S.chat.map(m=>'<div style="display:flex;justify-content:'+(m.rol==='user'?'flex-end':'flex-start')+';margin:8px 0"><div style="max-width:86%;padding:10px 14px;border-radius:18px;background:'+(m.rol==='user'?'var(--ac)':'var(--cd2,var(--bg2))')+';color:'+(m.rol==='user'?'#fff':'var(--tx)')+';font-size:15px;line-height:1.45">'+fmtChat(m.texto)+(m.datos&&m.datos.length?'<div class="mut" style="font-size:11.5px;margin-top:6px">Datos usados: '+m.datos.map(d=>({resumen:'resumen del periodo',agrupar:'totales por grupo',serie_mensual:'serie mensual',comparar:'comparación de periodos',buscar:'búsqueda de movimientos',recurrentes:'pagos recurrentes',anomalias:'detección de anomalías',estado_actual:'saldos de hoy',simular:'simulación',meta:'cálculo de meta'}[d]||d)).join(', ')+'</div>':'')+'</div></div>').join(''):'<div class="empty"><b>Tu asesor financiero</b>Pregúntame por una compra, una deuda, una inversión o cómo vas este mes.</div>';
+    L.innerHTML=S.chat.length?S.chat.map(m=>'<div style="display:flex;justify-content:'+(m.rol==='user'?'flex-end':'flex-start')+';margin:8px 0"><div style="max-width:86%;padding:10px 14px;border-radius:18px;background:'+(m.rol==='user'?'var(--ac)':'var(--cd2,var(--bg2))')+';color:'+(m.rol==='user'?'#fff':'var(--tx)')+';font-size:15px;line-height:1.45">'+fmtChat(m.texto)+(m.datos&&m.datos.length?'<div class="mut" style="font-size:11.5px;margin-top:6px">Datos usados: '+m.datos.map(d=>({resumen:'resumen del periodo',agrupar:'totales por grupo',serie_mensual:'serie mensual',comparar:'comparación de periodos',buscar:'búsqueda de movimientos',recurrentes:'pagos recurrentes',anomalias:'detección de anomalías',estado_actual:'saldos de hoy',simular:'simulación',meta:'cálculo de meta',deudas:'préstamos y deudas'}[d]||d)).join(', ')+'</div>':'')+'</div></div>').join(''):'<div class="empty"><b>Tu asesor financiero</b>Pregúntame por una compra, una deuda, una inversión o cómo vas este mes.</div>';
     L.scrollTop=L.scrollHeight;
   };
   const sug=['¿En qué gasto más?','¿Cómo voy vs. el mes pasado?','¿Qué suscripciones tengo y cuánto cuestan al año?','¿Puedo comprar algo de S/ 2,000 este mes?','¿Hay movimientos raros que revisar?','¿Qué pasa si pierdo mis ingresos 3 meses?'];
@@ -1638,12 +1642,12 @@ function sAsesor0(pregunta){
     txt=String(txt||'').trim();if(!txt||ocupado)return;ocupado=true;
     S.chat.push({rol:'user',texto:txt});$('#chI').value='';pintar();
     L.insertAdjacentHTML('beforeend',progreso('Analizando tus movimientos…'));L.scrollTop=L.scrollHeight;
-    try{const r=await apiAnalisis('analista',{mensajes:S.chat.slice(-10)});S.chat.push({rol:'asesor',texto:r.respuesta||'Sin respuesta.',datos:(r.herramientas||[]).map(x=>x.nombre)})}
+    try{const r=await apiAnalisis('analista',{mensajes:S.chat.slice(-10)});S.chat.push({rol:'asesor',texto:r.respuesta||'Sin respuesta.',datos:(r.herramientas||[]).map(x=>x.nombre),plan:JSON.stringify(r.herramientas||[])})}
     catch(e){
       if(e.message!=='auth'){
         let local='';
         if(!/sesión local terminó/.test(e.message)){try{local=await respuestaAnalistaLocal(txt)}catch(x){}}
-        S.chat.push({rol:'asesor',texto:local?'Cálculo local · '+local:'No pude responder: '+e.message})
+        S.chat.push({rol:'asesor',texto:local?'La IA no respondió ('+e.message.replace(/\.$/,'')+'). Calculado en tu teléfono: '+local:'No pude responder: '+e.message})
       }
     }
     ocupado=false;pintar();
@@ -2112,7 +2116,7 @@ async function sPlan(){
    +bloque('Ahorro',o.ahorro,a.logrado,a.asignado,a.asignado-a.logrado,a.logrado>=a.asignado?'ok':'',true)
    +'<div class="note">Ahorro total del mes: <b style="color:var(--tx)">'+a.pctTotal.toFixed(0)+'%</b> ('+F(a.total)+'). De eso, '+F(a.invertido)+' va a inversiones'+(a.efectivo>=0?' y '+F(a.efectivo)+' queda en efectivo.':'; invertiste '+F(-a.efectivo)+' más de lo que ahorraste este mes.')+'</div>';
   if(g.categorias.length)h+='<div class="bn" style="margin:16px 0 4px">Gasto personal por categoría</div>'+g.categorias.map(x=>{
-    const pc=x.presupuesto>0?x.gastado/x.presupuesto*100:(g.asignado>0?x.gastado/g.asignado*100:0),cl=x.presupuesto>0?(pc>=100?'bad':pc>=80?'warn':'ok'):'';
+    const pc=x.presupuesto>0?(x.presupuesto-x.queda)/x.presupuesto*100:(g.asignado>0?x.gastado/g.asignado*100:0),cl=x.presupuesto>0?(pc>=100?'bad':pc>=80?'warn':'ok'):'';
     return '<div class="row2 tap" data-pc="'+esc(x.categoria)+'" style="align-items:flex-start"><div class="ico">'+ic(catIcon(x.categoria))+'</div><div class="mid"><b>'+esc(x.categoria)+'</b>'+barraMeta(pc,cl)+'<small>'+(x.presupuesto>0?(x.queda>=0?'Quedan '+F(x.queda)+' de '+F(x.presupuesto):'Te pasaste por '+F(-x.queda)+' (presupuesto '+F(x.presupuesto)+')'):'Sin presupuesto')+'</small></div><div class="amt">'+F(x.gastado)+'</div></div>'}).join('');
   if(iv.categorias.length)h+='<div class="bn" style="margin:16px 0 4px">Inversiones del mes</div>'+iv.categorias.map(x=>'<div class="row2"><div class="ico">'+ic('trending-up')+'</div><div class="mid"><b>'+esc(x.categoria)+'</b></div><div class="amt">'+F(x.gastado)+'</div></div>').join('');
   h+='<div class="two"><button class="btn sec" id="plO">Cambiar reparto</button><button class="btn sec" id="plP">Presupuestos</button></div>';
@@ -2382,7 +2386,7 @@ function mostrarLogin(info){
 }
 function sOlvide(){
   abrirSheet('Olvidé mi PIN','<div class="note warn">Si olvidaste el PIN, puedes reiniciar la app en este dispositivo.</div>'+'<button class="btn sec" id="ovB" style="margin-top:18px">Borrar todo y empezar de cero</button><div class="bn">Se elimina todo lo guardado en este teléfono.</div>');
-  bind('ovB',()=>{if(confirm('Se borrarán TODOS tus datos de este teléfono. ¿Seguro?')&&confirm('Última confirmación: no se puede deshacer.'))LOCALAPI('borrarTodo',{}).then(()=>location.reload()).catch(x=>toast(x.message,true))});
+  bind('ovB',()=>{if(confirm('Se borrarán TODOS tus datos de este teléfono. ¿Seguro?')&&confirm('Última confirmación: no se puede deshacer.'))LOCALAPI('borrarTodo',{}).then(()=>{localStorage.removeItem('iaMem');location.reload()}).catch(x=>toast(x.message,true))});
 }
 function sCambiarPin(){
   abrirSheet('Cambiar PIN','<label style="margin-top:0">PIN actual</label><input id="pcA" type="password" inputmode="numeric" maxlength="8"><label>PIN nuevo (4 a 8 números)</label><input id="pcN" type="password" inputmode="numeric" maxlength="8"><label>Repite el PIN nuevo</label><input id="pcN2" type="password" inputmode="numeric" maxlength="8"><button class="btn" id="pcOk">Cambiar</button>');

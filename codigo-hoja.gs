@@ -1441,7 +1441,7 @@ function crearProgramadoDeRecurrente_(fila, numeroFila, hoy, diaEfectivo) {
   const sinCuenta = fila[9] === '' || fila[9] === null;
   const id = crearProgramado({
     tipo: tipo === 'Ingreso' ? tipoIngresoPorCategoria_('Ingreso Activo', fila[6]) : 'Gasto Fijo', monto: fila[3], moneda: fila[4], medio: sinCuenta ? 'Tarjeta' : 'Debito', cuentaId: sinCuenta ? '' : fila[9],
-    descripcion: fila[1], categoria: fila[6], subcategoria: fila[7], fecha: new Date(hoy.getFullYear(), hoy.getMonth(), diaEfectivo, 9, 0), alertas: [0],
+    descripcion: fila[1], categoria: fila[6], subcategoria: fila[7], fecha: new Date(hoy.getFullYear(), hoy.getMonth(), diaEfectivo, 9, 0), alertas: [0], tarjetaId: fila[13],
     notas: 'Recurrente #' + fila[0]
   });
   getHoja_('Recurrentes').getRange(numeroFila, 12).setValue(hoy);
@@ -1455,7 +1455,7 @@ function registrarMovimientoRecurrente_(fila, numeroFila, hoy, diaEfectivo) {
   if (preguntarSiRecurrenteRepetido_(fila, fechaMov)) { getHoja_('Recurrentes').getRange(numeroFila, 12).setValue(hoy); return; }
   if (fila[9] === '' || fila[9] === null) {
     // Sin cuenta = se paga con la tarjeta de crédito
-    registrarConsumoTarjeta({ fecha: fechaMov, tipo: 'Gasto Fijo', monto: fila[3], moneda: fila[4], descripcion: fila[1] + ' (recurrente)', categoria: fila[6], subcategoria: fila[7], centroCosto: fila[8] });
+    registrarConsumoTarjeta({ tarjetaId: fila[13], fecha: fechaMov, tipo: 'Gasto Fijo', monto: fila[3], moneda: fila[4], descripcion: fila[1] + ' (recurrente)', categoria: fila[6], subcategoria: fila[7], centroCosto: fila[8] });
   } else {
     registrarMovimiento({
       fecha: fechaMov, tipo: 'Gasto Fijo', monto: fila[3], moneda: fila[4], cuentaId: fila[9],
@@ -2754,7 +2754,7 @@ function api_dashboard(args, usuario) {
   } catch (e) { /* si Yahoo falla se usan los últimos precios guardados */ }
 
   const metas = [];
-  ['Diaria', 'Semanal', 'Mensual'].forEach(function (periodo) {
+  ['Diaria', 'Semanal', 'Mensual', 'Anual'].forEach(function (periodo) {
     CONFIG.MONEDAS.forEach(function (moneda) {
       const p = calcularProgresoMeta(periodo, moneda, hoy, movs);
       if (p.meta > 0 || p.crecimiento > 0) metas.push(p);
@@ -3357,7 +3357,7 @@ function crearProgramado(d) {
     const id = generarID_('Programados');
     getHoja_('Programados').appendRow([
       id, tipoIngresoPorCategoria_(n.tipo, cat.categoria), n.monto, n.moneda, n.medio, n.cuentaId, String(d.descripcion || '').trim(), cat.categoria, cat.subcategoria,
-      n.fecha, n.alertas.join(','), '', 'Pendiente', '', '', '', String(d.notas || '')
+      n.fecha, n.alertas.join(','), '', 'Pendiente', '', '', '', String(d.notas || '') + (n.medio === 'Tarjeta' && d.tarjetaId ? (d.notas ? ' · ' : '') + 'Tarjeta elegida #' + d.tarjetaId : '')
     ]);
     registrarLog_('Programado', 'Creado #' + id + ' ' + n.tipo + ' ' + n.monto + ' ' + n.moneda + ' para ' + fechaHoraISO_(n.fecha));
     return id;
@@ -3425,7 +3425,7 @@ function realizarProgramado(id, opts) {
 
     if (esGasto_(tipo) && medio === 'Tarjeta') {
       movId = registrarConsumoTarjetaDetallado_({
-        fecha: fechaReal, tipo: tipo, monto: monto, moneda: moneda, descripcion: f[P.DESC],
+        tarjetaId: extraerRef_(f[P.NOTAS], /Tarjeta elegida #(\w+)/) || '', fecha: fechaReal, tipo: tipo, monto: monto, moneda: moneda, descripcion: f[P.DESC],
         categoria: f[P.CAT], subcategoria: f[P.SUB], notas: nota
       }).idMov;
     } else {
@@ -3711,7 +3711,7 @@ function editarMovimiento(id, c) {
         'Tarjeta de Credito', t.sunat, m.origen, t.notas
       ]]);
       getHoja_('TarjetaCredito').getRange(tarj.numeroFila, 2, 1, 12).setValues([[
-        nuevaFecha, t.descripcion, nuevoMonto, nuevaMoneda, ciclos.fechaCierre, ciclos.fechaCobro, tarj.fila[7], tarj.fila[8], t.sunat, t.centro, t.categoria, t.subcategoria
+        nuevaFecha, t.descripcion, marcaDiv ? tarj.fila[3] : nuevoMonto, nuevaMoneda, ciclos.fechaCierre, ciclos.fechaCobro, tarj.fila[7], tarj.fila[8], t.sunat, t.centro, t.categoria, t.subcategoria
       ]]);
       registrarLog_('EditarMovimiento', '#' + id + ' (tarjeta)');
       return obtenerDetalleMovimiento(id);
@@ -3776,6 +3776,7 @@ function eliminarMovimiento(id) {
       quitarDeudasDivision_(m.id);
     }
 
+    const deuda = clase === 'tarjeta' ? deudaDeCompraParaOtro_(m, movs) : null;
     if (clase === 'tarjeta' && /Cuotas #\w+ \(\d+\/\d+\)/.test(m.notas)) {
       eliminarGrupoCuotas_(extraerRef_(m.notas, /Cuotas #(\w+) \(/));
     } else if (clase === 'tarjeta') {
@@ -3799,12 +3800,13 @@ function eliminarMovimiento(id) {
         // Deshace un pago de tarjeta: los consumos de ese cobro vuelven a "Pendiente"
         const fechaCobro = extraerRef_(m.descripcion, /cobro (\d{4}-\d{2}-\d{2})/);
         borrarFilaMovimiento_(id);
-        if (fechaCobro) {
+        const conIds = /Consumos pagados #/.test(m.notas);   // los pagos nuevos guardan qué consumos cubrieron, aunque les cambies el nombre
+        if (fechaCobro || conIds) {
           const hojaT = getHoja_('TarjetaCredito');
           const datos = hojaT.getDataRange().getValues();
           const delPago = consumosDelPago_(datos.slice(1), m, mapaFilaTarjeta_());
           for (let i = 1; i < datos.length; i++) {
-            if (String(datos[i][7]).trim() === 'Pagado' && fechaISO_(datos[i][6]) === fechaCobro && String(datos[i][4]).trim() === m.moneda && delPago.indexOf(datos[i]) !== -1) {
+            if (String(datos[i][7]).trim() === 'Pagado' && (conIds || fechaISO_(datos[i][6]) === fechaCobro) && String(datos[i][4]).trim() === m.moneda && delPago.indexOf(datos[i]) !== -1) {
               hojaT.getRange(i + 1, 8).setValue('Pendiente');
             }
           }
@@ -3815,6 +3817,9 @@ function eliminarMovimiento(id) {
     } else {
       borrarFilaMovimiento_(id);
     }
+
+    // La compra era para otra persona: sin compra tampoco hay deuda
+    if (deuda) { const fd = buscarFilaPorId_('PrestamosOtorgados', deuda); if (fd) getHoja_('PrestamosOtorgados').deleteRow(fd.numeroFila); }
 
     // Si venía de un programado, vuelve a quedar pendiente
     const prog = listarProgramados_('Realizado').filter(function (p) { return String(p.movimientoId) === String(id); })[0];
@@ -4270,33 +4275,55 @@ function geminiLlamadaCruda_(modelo, cuerpo) {
 
 function geminiTextoDe_(r) {
   const j = JSON.parse(r.getContentText());
-  const parts = j.candidates && j.candidates[0] && j.candidates[0].content && j.candidates[0].content.parts;
-  if (!parts) throw new Error('Gemini no devolvió texto.');
-  return parts.map(function (p) { return p.text || ''; }).join('');
+  const cand = (j.candidates && j.candidates[0]) || {};
+  const parts = (cand.content && cand.content.parts) || [];
+  return {
+    texto: parts.filter(function (p) { return !p.thought; }).map(function (p) { return p.text || ''; }).join('').trim(),
+    fin: cand.finishReason || (j.promptFeedback && j.promptFeedback.blockReason) || 'SIN_TEXTO'
+  };
+}
+
+/** Los modelos 3 en adelante "piensan" antes de responder y eso gasta el mismo límite de salida: se les pide pensar poco */
+function geminiCuerpo_(modelo, cuerpo) {
+  const v = modelo.match(/^gemini-(\d+)/);
+  if (!/-latest$/.test(modelo) && !(v && Number(v[1]) >= 3)) return cuerpo;
+  return Object.assign({}, cuerpo, { generationConfig: Object.assign({}, cuerpo.generationConfig, { thinkingConfig: { thinkingLevel: 'LOW' } }) });
 }
 
 /**
  * Llama a Gemini y devuelve el texto. Si un modelo está retirado (404) o agotó su cuota (429) prueba el siguiente;
  * si la búsqueda web falla, reintenta sin ella; y si es solo el límite por minuto, espera unos segundos una vez.
  */
-function geminiGenerar_(cuerpo, conBusqueda) {
-  const modelos = geminiModelos_();
-  let ultimo = '', diario = false, espera = 0, retirado = false;
+function geminiGenerar_(cuerpo, conBusqueda, valida) {
+  const modelos = geminiModelos_(), inicio = Date.now();
+  let ultimo = '', diario = false, espera = 0, retirado = false, cortado = '', limite = false;
   for (let ronda = 0; ronda < 2; ronda++) {
     for (let i = 0; i < modelos.length; i++) {
+      if (ultimo && Date.now() - inicio > 35000) break;   // no se queda probando modelos sin fin
       const modelo = modelos[i];
       const variantes = conBusqueda ? [Object.assign({}, cuerpo, { tools: [{ google_search: {} }] }), cuerpo] : [cuerpo];
       for (let v = 0; v < variantes.length; v++) {
-        const r = geminiLlamadaCruda_(modelo, variantes[v]);
+        let r = geminiLlamadaCruda_(modelo, geminiCuerpo_(modelo, variantes[v]));
+        if (r.getResponseCode() === 400 && /thinking/i.test(r.getContentText())) r = geminiLlamadaCruda_(modelo, variantes[v]);
         const codigo = r.getResponseCode();
         if (codigo === 200) {
-          const t = geminiTextoDe_(r);
+          const g = geminiTextoDe_(r), t = g.texto;
+          // vacío, cortado a la mitad o con un formato que no sirve: no se acepta, se prueba el siguiente modelo
+          let sirve = !!t && g.fin !== 'MAX_TOKENS';
+          if (sirve && valida) { try { valida(t); } catch (e) { sirve = false; } }
+          if (!sirve) {
+            if (t && !valida && t.length > cortado.length) cortado = t;
+            ultimo = 'una respuesta incompleta (' + g.fin + ')';
+            break;
+          }
           if (retirado && modelo !== geminiModelo_()) PropertiesService.getScriptProperties().setProperty('GEMINI_MODEL_AUTO', modelo);   // el anterior ya no existe: recuérdalo
           return t;
         }
         const texto = r.getContentText();
+        if (codigo === 401 || /API_KEY_INVALID|API key (not valid|expired)/i.test(texto)) throw new Error('La clave de Gemini no es válida o venció. Pon una nueva en Más → Inteligencia artificial.');
         ultimo = codigo + ': ' + texto.substring(0, 200);
         if (codigo === 429) {
+          limite = true;
           if (/PerDay|per day|daily/i.test(texto)) diario = true;
           const m = texto.match(/retry in ([\d.]+)s/i) || texto.match(/"retryDelay":\s*"(\d+)s"/);
           if (m) espera = Math.max(espera, Math.ceil(Number(m[1])));
@@ -4307,10 +4334,15 @@ function geminiGenerar_(cuerpo, conBusqueda) {
       }
     }
     // Todos dieron 429: si es el límite por minuto, espera y prueba otra vez (una sola vez)
-    if (ronda === 0 && espera > 0 && espera <= 20 && !diario) { Utilities.sleep(espera * 1000 + 500); continue; }
+    if (ronda === 0 && espera > 0 && espera <= 20 && !diario) {
+      const antes = Date.now();
+      Utilities.sleep(espera * 1000 + 500);
+      if (Date.now() - antes > 900) continue;   // en el teléfono no hay espera real: reintenta la pantalla
+    }
     break;
   }
-  if (/^429/.test(ultimo)) {
+  if (cortado) return cortado + '…\n\n(La respuesta llegó incompleta: pregúntame de nuevo si falta algo.)';
+  if (limite && !/^5\d\d/.test(ultimo)) {
     throw new Error(diario
       ? 'Gemini agotó la cuota gratuita DIARIA de tu clave (se reinicia en la madrugada, hora de Lima). Mientras tanto el bot entiende mensajes simples sin IA.'
       : 'Gemini está saturado en este momento (límite por minuto). Prueba de nuevo en 1 minuto.');
@@ -4318,12 +4350,17 @@ function geminiGenerar_(cuerpo, conBusqueda) {
   throw new Error('Gemini respondió ' + ultimo);
 }
 
-function llamarGemini_(system, partes, maxTokens) {
+function llamarGemini_(system, partes, maxTokens, valida) {
   return geminiGenerar_({
     systemInstruction: system ? { parts: [{ text: system }] } : undefined,
     contents: [{ role: 'user', parts: partes }],
-    generationConfig: { maxOutputTokens: Math.max(2048, (maxTokens || 1200) * 3), temperature: 0.2 }
-  }, false);
+    generationConfig: Object.assign({ maxOutputTokens: Math.max(8192, (maxTokens || 1200) * 3), temperature: 0.2 }, valida ? { responseMimeType: 'application/json' } : {})
+  }, false, valida);
+}
+
+/** Pide a la IA un JSON y lo devuelve ya leído (con Gemini: modo JSON y otro modelo si llega mal) */
+function iaJSON_(system, user, maxTokens) {
+  return extraerJSON_(iaProveedor_() === 'gemini' ? llamarGemini_(system, [{ text: user }], maxTokens, extraerJSON_) : iaTexto_(system, user, maxTokens));
 }
 
 function iaTexto_(system, user, maxTokens) {
@@ -4368,7 +4405,7 @@ function construirResumenFinanciero_() {
     meses.push({ mes: nombreMes_(new Date(hoy.getFullYear(), hoy.getMonth() - k, 15)), ingresos: r.ingresos, egresos: r.egresos });
   }
   const metas = [];
-  ['Diaria', 'Semanal', 'Mensual'].forEach(function (p) {
+  ['Diaria', 'Semanal', 'Mensual', 'Anual'].forEach(function (p) {
     CONFIG.MONEDAS.forEach(function (m) { const x = calcularProgresoMeta(p, m, hoy, movs); if (x.meta > 0) metas.push(x); });
   });
   const liquido = { PEN: 0, USD: 0, EUR: 0 };
@@ -4445,7 +4482,7 @@ function recomendacionesIA_(r) {
     'Con base SOLO en los datos JSON, da entre 4 y 6 observaciones accionables, concretas y breves, en español. Empieza por lo MÁS incómodo y urgente, sin suavizarlo. ' +
     'Cita cifras de los datos. No inventes datos. ' +
     'Responde SOLO con JSON: {"recomendaciones":[{"titulo":"","texto":"","prioridad":"alta|media|baja"}]}';
-  const j = extraerJSON_(iaTexto_(system, JSON.stringify(r), 1200));
+  const j = iaJSON_(system, JSON.stringify(r), 1200);
   return (j.recomendaciones || []).slice(0, 6).map(function (x) {
     return { titulo: String(x.titulo || ''), texto: String(x.texto || ''), prioridad: ['alta', 'media', 'baja'].indexOf(x.prioridad) !== -1 ? x.prioridad : 'media' };
   });
@@ -4494,7 +4531,7 @@ function contextoIA_() {
  * Convierte el mensaje en acciones. `pendiente` (opcional) = { json, pregunta, original } cuando el usuario está respondiendo
  * a una pregunta del bot: la IA completa lo que faltaba y devuelve el JSON final.
  */
-function interpretarMensajeIA_(texto, pendiente) {
+function interpretarMensajeIA_(texto, pendiente, reglasExtra) {
   const ahora = new Date();
   const dias = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
   const ctx = contextoIA_();
@@ -4503,9 +4540,10 @@ function interpretarMensajeIA_(texto, pendiente) {
     ' y son las ' + Utilities.formatDate(ahora, zona_(), 'HH:mm') + '.\n' +
     'Responde SOLO con JSON: {"acciones":[...],"pregunta":null,"no_entendi":false}\n' +
     'Cada acción es una de:\n' +
-    '{"accion":"registrar","tipo":"gasto|ingreso|null","monto":número|null,"moneda":"PEN|USD|EUR","descripcion":"texto corto"|null,"medio":"tarjeta|efectivo|debito|null","tarjeta":"nombre o null","cuenta":"nombre de la cuenta o null","fecha":"YYYY-MM-DD"|"YYYY-MM-DDTHH:MM"|null,"clase":"personal|fijo|inversion|activo|pasivo|null","categoria":string|null,"subcategoria":string|null,"dividir":null|{"modo":"igual|porcentaje|monto","personas":[{"nombre":"Ana","pct":null,"monto":null}]}}\n' +
+    '{"accion":"registrar","tipo":"gasto|ingreso|null","monto":número|null,"moneda":"PEN|USD|EUR"|null,"descripcion":"texto corto"|null,"medio":"tarjeta|efectivo|debito|null","tarjeta":"nombre o null","cuenta":"nombre de la cuenta o null","fecha":"YYYY-MM-DD"|"YYYY-MM-DDTHH:MM"|null,"clase":"personal|fijo|inversion|activo|pasivo|null","categoria":string|null,"subcategoria":string|null,"dividir":null|{"modo":"igual|porcentaje|monto","personas":[{"nombre":"Ana","pct":null,"monto":null}]}}\n' +
     '{"accion":"consulta","tema":"saldo|metas|tarjeta|mes"}\n' +
-    'REGLAS DE LECTURA: "soles/sol/S/" = PEN; "dólares/usd/$" = USD; "euros/€" = EUR; si no dice la moneda usa PEN. ' +
+    '{"accion":"analizar"} (cuando PREGUNTA algo sobre su dinero que esos cuatro temas no responden: "¿cuánto gasté en comida ayer?", "¿cuánto me debe Ana?", "¿puedo comprar algo de 500?")\n' +
+    'REGLAS DE LECTURA: "soles/sol/S/" = PEN; "dólares/usd/$" = USD; "euros/€" = EUR; si no dice la moneda, null. ' +
     'Gasto o ingreso se deduce por el sentido ("gasté, pagué, compré, me cobraron" = gasto; "me pagaron, cobré, me depositaron, vendí" = ingreso). ' +
     'tarjeta: si dice con cuál tarjeta, pon ese nombre; si no, null. Tarjetas: [' + ctx.tarjetas + ']. ' +
     'cuenta: si menciona una cuenta o billetera ("de mi BCP", "con yape", "de Interbank") pon su nombre tal como esté en esta lista, si no null. Cuentas: [' + ctx.cuentas + ']. ' +
@@ -4518,13 +4556,13 @@ function interpretarMensajeIA_(texto, pendiente) {
     'modo "igual" = partes iguales entre el usuario y esas personas; "porcentaje" si da porcentajes (pct); "monto" si dice cuánto debe devolver cada una (monto). "monto" siempre es lo que PAGÓ el usuario en total. Personas conocidas: [' + ctx.personas + '] (si el nombre se parece a uno de ellos, usa ese). ' +
     'Si dice "entre 4" o "somos 4" sin nombres, pregunta los nombres. ' +
     'FALTANTES: nunca inventes monto, ni si es gasto o ingreso. Si falta algo imprescindible (monto; si es gasto o ingreso; de qué fue si no se puede deducir nada; los nombres cuando quiere dividir y no dice con quién) devuelve en "acciones" lo que sí entendiste (con null en lo que falta) y escribe en "pregunta" UNA sola pregunta corta, amable y concreta. Si no falta nada imprescindible, "pregunta" es null. Lo no imprescindible (moneda, medio de pago, fecha, categoría) se completa solo, no preguntes por eso. ' +
-    'Si el mensaje trae varios movimientos, devuelve varias acciones. Si no es un movimiento ni una consulta, devuelve {"acciones":[],"pregunta":null,"no_entendi":true}.';
+    'Si el mensaje trae varios movimientos, devuelve varias acciones. Si no es un movimiento ni una consulta, devuelve {"acciones":[],"pregunta":null,"no_entendi":true}.' + (reglasExtra || '');
   let usuario = texto;
   if (pendiente) {
     usuario = 'Mensaje original del usuario: ' + pendiente.original + '\nLo que ya entendiste (JSON): ' + JSON.stringify(pendiente.json) + '\nTu pregunta fue: ' + pendiente.pregunta +
       '\nRespuesta del usuario: ' + texto + '\nCompleta la información con su respuesta y devuelve el JSON final con la misma estructura (si ya no falta nada, "pregunta": null). Si la respuesta no tiene relación con tu pregunta y es un mensaje nuevo, interprétalo como un mensaje nuevo.';
   }
-  return extraerJSON_(iaTexto_(system, usuario, 900));
+  return iaJSON_(system, usuario, 900);
 }
 
 var CLASES_GASTO_ = { personal: 'Gasto Personal', fijo: 'Gasto Fijo', inversion: 'Gasto Inversion' };
@@ -4540,7 +4578,7 @@ function registrarOProgramar_(d) {
   const esGasto = esGasto_(d.tipo);
   if (d.programar && !fecha) throw new Error('Para programar indica la fecha (y hora) en que ocurrirá.');
   if (fecha && (d.programar || esFuturo_(fecha))) {
-    const id = crearProgramado({ tipo: d.tipo, monto: d.monto, moneda: d.moneda, medio: d.medio, cuentaId: d.cuentaId, descripcion: d.descripcion, categoria: d.categoria, subcategoria: d.subcategoria, fecha: d.fecha, alertas: d.alertas, notas: d.notas });
+    const id = crearProgramado({ tipo: d.tipo, monto: d.monto, moneda: d.moneda, medio: d.medio, cuentaId: d.cuentaId, descripcion: d.descripcion, categoria: d.categoria, subcategoria: d.subcategoria, fecha: d.fecha, alertas: d.alertas, notas: d.notas, tarjetaId: d.tarjetaId });
     return { programado: true, id: id, idMov: '' };
   }
   if (esGasto) {
@@ -4600,6 +4638,13 @@ function categoriasFrecuentes_(esGastoTipo, n) {
 }
 
 /** Ejecuta las acciones que devolvió la IA. Devuelve { lineas: [texto], deshacer: [{k,id}], sinCategoria: [{id, gasto}] } */
+/** Moneda de una acción: la que dijo; si no, la de la cuenta que nombró (cuando no tiene esa cuenta en soles); si no, soles */
+function monedaDeAccion_(a) {
+  if (a.moneda && a.moneda !== 'null') return a.moneda;
+  const c = a.cuenta ? cuentaPorNombre_(a.cuenta, 'PEN') : null;
+  return c && !(a.tipo === 'gasto' && a.medio !== 'debito' && a.medio !== 'efectivo' && tarjetaPorNombre_(a.cuenta)) ? c.moneda : 'PEN';
+}
+
 function ejecutarAccionesIA_(acciones) {
   const lineas = [], deshacer = [], sinCategoria = [];
   acciones.forEach(function (a) {
@@ -4612,16 +4657,20 @@ function ejecutarAccionesIA_(acciones) {
         return;
       }
       if (a.accion !== 'registrar') return;
+      if (a.tipo !== 'gasto' && a.tipo !== 'ingreso') throw new Error('no me quedó claro si fue un gasto o un ingreso.');
       const gasto = a.tipo === 'gasto';
       const tipo = gasto ? (CLASES_GASTO_[a.clase] || 'Gasto Personal') : (CLASES_INGRESO_[a.clase] || 'Ingreso Activo');
       let medio = a.medio === 'tarjeta' ? 'Tarjeta' : (a.medio === 'efectivo' ? 'Efectivo' : (a.medio === 'debito' ? 'Debito' : ''));
       const monto = validarMonto_(a.monto);
-      const moneda = validarMoneda_(a.moneda || 'PEN');
-      let tj = a.tarjeta ? tarjetaPorNombre_(a.tarjeta) : null;
+      const moneda = validarMoneda_(monedaDeAccion_(a));
+      // Hay tarjetas y cuentas con el mismo banco ("BCP"): un ingreso, un débito o un Yape nunca van a la tarjeta
+      const puedeTarjeta = gasto && medio !== 'Debito' && medio !== 'Efectivo';
+      let tj = puedeTarjeta && a.tarjeta ? tarjetaPorNombre_(a.tarjeta) : null;
+      const nombreCuenta = a.cuenta || (puedeTarjeta ? '' : a.tarjeta);
       let cuenta = a.cuentaId ? obtenerCuenta_(a.cuentaId) : null;
-      if (a.cuenta && !tj) {
-        tj = tarjetaPorNombre_(a.cuenta);
-        if (!tj) { cuenta = cuentaPorNombre_(a.cuenta, moneda); if (cuenta) { medio = cuenta.tipo === 'Efectivo' ? 'Efectivo' : 'Debito'; } }
+      if (nombreCuenta && !tj && !cuenta) {
+        if (puedeTarjeta) tj = tarjetaPorNombre_(nombreCuenta);
+        if (!tj) { cuenta = cuentaPorNombre_(nombreCuenta, moneda); if (cuenta) { medio = cuenta.tipo === 'Efectivo' ? 'Efectivo' : 'Debito'; } }
       }
       const desc = String(a.descripcion || '').trim();
       // categoría: la que eligió la IA (si existe en tu lista) o, si no, tus reglas guardadas
@@ -4679,6 +4728,14 @@ function preguntaFaltante_(acciones) {
   return '';
 }
 
+/** Preguntas por Telegram: las responde el mismo analista de la app, con cálculos sobre tus movimientos */
+function responderPreguntaTelegram_(texto) {
+  try {
+    const r = api_analista({ mensajes: [{ rol: 'user', texto: texto }] });
+    return enviarMensajeTelegram(escaparMd_(r.respuesta.replace(/\*\*/g, '').replace(/^#+ */gm, '')));
+  } catch (e) { return enviarMensajeTelegram('❌ No pude analizarlo ahora: ' + escaparMd_(e.message)); }
+}
+
 function procesarMensajeLibreTelegram_(texto) {
   if (!iaProveedor_()) {
     return enviarMensajeTelegram('Para que entienda mensajes libres necesito una IA: agrega ANTHROPIC_API_KEY (o GEMINI_API_KEY) en las propiedades del script. Mientras tanto usa /gasto, /efectivo, /ingreso o escribe /ayuda.');
@@ -4689,7 +4746,7 @@ function procesarMensajeLibreTelegram_(texto) {
     return enviarMensajeTelegram('Listo, lo olvidé. No registré nada.');
   }
   let j, aviso = '';
-  try { j = interpretarMensajeIA_(texto, pend && pend.ronda < 3 ? pend : null); }
+  try { j = interpretarMensajeIA_(texto, pend && pend.ronda <= 3 ? pend : null); }
   catch (e) {
     j = interpretarLocal_(texto);
     if (!j) return enviarMensajeTelegram('❌ La IA no pudo leer tu mensaje: ' + escaparMd_(e.message) + '\nPuedes escribirlo simple ("gasté 5 soles en huevos") o usar /gasto 5 PEN huevos.');
@@ -4698,7 +4755,13 @@ function procesarMensajeLibreTelegram_(texto) {
   const acciones = (j.acciones || []).slice(0, 8);
   if (!acciones.length) {
     if (pend) borrarPendienteTg_();
+    if (/[?¿]/.test(texto) && !j.local) return responderPreguntaTelegram_(texto);
     return enviarMensajeTelegram('No entendí qué quieres registrar. Prueba: "gasté 5 soles en huevos" o "me pagaron 600 soles del alquiler". /ayuda para ver comandos.');
+  }
+
+  if (acciones.every(function (a) { return a.accion === 'analizar'; })) {
+    if (pend) borrarPendienteTg_();
+    return responderPreguntaTelegram_(texto);
   }
 
   // ¿falta algo imprescindible? se pregunta y no se registra nada todavía
@@ -4709,6 +4772,8 @@ function procesarMensajeLibreTelegram_(texto) {
       guardarPendienteTg_({ original: pend ? pend.original : texto, json: { acciones: acciones }, pregunta: pregunta, ronda: ronda });
       return enviarMensajeTelegram('🤔 ' + escaparMd_(pregunta) + '\n_(Responde con el dato, o escribe "cancela")_');
     }
+    borrarPendienteTg_();
+    return enviarMensajeTelegram('Todavía me faltan datos, así que no registré nada. Escríbeme el movimiento completo: "gasté 20 soles en taxi con yape".');
   }
   borrarPendienteTg_();
 
@@ -4716,10 +4781,10 @@ function procesarMensajeLibreTelegram_(texto) {
   const nuevas = [];
   acciones.forEach(function (a) {
     let dup = null;
-    try { if (a.accion === 'registrar' && Number(a.monto) > 0) dup = posibleDuplicado_(Number(a.monto), a.moneda || 'PEN', a.fecha ? fecha_(a.fecha) : new Date(), a.tipo === 'gasto', true); } catch (e) { dup = null; }
+    try { if (a.accion === 'registrar' && Number(a.monto) > 0) dup = posibleDuplicado_(Number(a.monto), monedaDeAccion_(a), a.fecha ? fecha_(a.fecha) : new Date(), a.tipo === 'gasto', true); } catch (e) { dup = null; }
     if (!dup) { nuevas.push(a); return; }
     const k = guardarAccionPendiente_(a);
-    enviarMensajeTelegram('📧 Eso ya lo registré desde tu correo: "' + escaparMd_(dup.descripcion) + '" del ' + fechaISO_(dup.fecha) + ' por ' + formatoMonto_(Number(a.monto), a.moneda || 'PEN') + '. ¿Es el mismo?',
+    enviarMensajeTelegram('📧 Eso ya lo registré desde tu correo: "' + escaparMd_(dup.descripcion) + '" del ' + fechaISO_(dup.fecha) + ' por ' + formatoMonto_(Number(a.monto), monedaDeAccion_(a)) + '. ¿Es el mismo?',
       [[{ text: '✅ Es el mismo', data: 'pend:no:' + k }, { text: '➕ Registrar aparte', data: 'pend:si:' + k }]]);
   });
   if (!nuevas.length) return;
@@ -4999,6 +5064,8 @@ function api_guardarRecurrente(a) {
   if (hojaR.getLastColumn() < 13) hojaR.getRange(1, 13).setValue('Confirmar');
   const filaR = buscarFilaPorId_('Recurrentes', idRec);
   if (filaR) hojaR.getRange(filaR.numeroFila, 13).setValue(a.confirmar ? 'SI' : 'NO');
+  if (hojaR.getLastColumn() < 14) hojaR.getRange(1, 14).setValue('TarjetaID');
+  if (filaR && (a.tarjetaId !== undefined || cuentaId !== '')) hojaR.getRange(filaR.numeroFila, 14).setValue(cuentaId === '' ? a.tarjetaId || '' : '');
   // Si ya lo pagaste este mes (lo registraste hoy desde "Nuevo gasto"), que no se vuelva a cobrar hasta el próximo
   const ult = a.ultima ? fecha_(a.ultima) : null;
   if (filaR && ult) hojaR.getRange(filaR.numeroFila, 12).setValue(ult);
@@ -5534,7 +5601,7 @@ function api_chat(a) {
     texto = (JSON.parse(r.getContentText()).content || []).map(function (b) { return b.text || ''; }).join('');
   } else {
     const contents = mensajes.map(function (m) { return { role: m.rol === 'asesor' ? 'model' : 'user', parts: [{ text: m.texto }] }; });
-    texto = geminiGenerar_({ systemInstruction: { parts: [{ text: system }] }, contents: contents, generationConfig: { maxOutputTokens: 2500, temperature: 0.5 } }, prop_('GEMINI_BUSQUEDA') !== 'NO');
+    texto = geminiGenerar_({ systemInstruction: { parts: [{ text: system }] }, contents: contents, generationConfig: { maxOutputTokens: 8192, temperature: 0.5 } }, prop_('GEMINI_BUSQUEDA') !== 'NO');
   }
   return { respuesta: String(texto).trim(), proveedor: prov };
 }
@@ -5608,7 +5675,7 @@ function api_ideasAcciones(a) {
       const system = SYSTEM_ASESOR_ + ' Ahora analiza esta tabla de mercado (precios reales de Yahoo Finance, rendimientos en %). Elige entre 3 y 5 ideas de las que mejor se ven, y marca también 1 o 2 que EVITARÍA ahora. ' +
         'Para cada una da veredicto (comprar|esperar|evitar), la razón con cifras de la tabla y el principal riesgo. Considera que sus posiciones actuales ya son ' + propios.join(', ') + ' (evita sobreconcentrar). ' +
         'Responde SOLO con JSON: {"resumen":"2 frases sobre el momento del mercado","ideas":[{"ticker":"","veredicto":"comprar|esperar|evitar","texto":"","riesgo":""}]}';
-      const j = extraerJSON_(iaTexto_(system, JSON.stringify(tabla.slice(0, 20)), 1800));
+      const j = iaJSON_(system, JSON.stringify(tabla.slice(0, 20)), 1800);
       salida.ia = { resumen: String(j.resumen || ''), ideas: (j.ideas || []).slice(0, 7).map(function (x) { return { ticker: String(x.ticker || '').toUpperCase(), veredicto: ['comprar', 'esperar', 'evitar'].indexOf(x.veredicto) !== -1 ? x.veredicto : 'esperar', texto: String(x.texto || ''), riesgo: String(x.riesgo || '') }; }) };
     } catch (e) { salida.error = e.message; }
   }
@@ -5821,7 +5888,7 @@ function leerTarjetas_() {
   return out;
 }
 
-function invalidarTarjetas_() { TARJETAS_MEM_ = null; FILAS_TARJETA_MEM_ = null; }
+function invalidarTarjetas_() { DEUDORES_MEM_ = null; TARJETAS_MEM_ = null; FILAS_TARJETA_MEM_ = null; }
 
 function tarjetasActivas_() { return leerTarjetas_().filter(function (t) { return t.activa; }); }
 
@@ -6556,8 +6623,8 @@ function resumenSemanalTexto_() {
     const pen = convertirAPEN_(m.monto, m.moneda, tasa);
     if (m.efectiva >= ini) {
       if (esIngreso_(m.tipo)) ing += pen;
-      else if (esGasto_(m.tipo)) { gas += pen; const c = String(m.categoria || '').trim() || 'Sin categoría'; cats[c] = (cats[c] || 0) + pen; }
-    } else if (m.efectiva >= iniPrev && esGasto_(m.tipo)) gasPrev += pen;
+      else if (esGastoPropio_(m)) { gas += pen; const c = String(m.categoria || '').trim() || 'Sin categoría'; cats[c] = (cats[c] || 0) + pen; }
+    } else if (m.efectiva >= iniPrev && esGastoPropio_(m)) gasPrev += pen;
   });
   if (!ing && !gas) return '';
   const top = Object.keys(cats).sort(function (a, b) { return cats[b] - cats[a]; }).slice(0, 3);
@@ -6628,7 +6695,10 @@ function api_plan() {
   // presupuestos del mes por categoría (en soles)
   const pres = {};
   obtenerEstadoPresupuestos_(hoy, movs).forEach(function (p) {
-    pres[p.categoria] = (pres[p.categoria] || 0) + convertirAPEN_(p.limite, p.moneda, tasa);
+    // cada presupuesto se compara solo con SU gasto (puede ser de una subcategoría o de otra moneda)
+    const x = pres[p.categoria] || (pres[p.categoria] = { limite: 0, queda: 0 });
+    x.limite += convertirAPEN_(p.limite, p.moneda, tasa);
+    x.queda += convertirAPEN_(p.limite - p.gastado, p.moneda, tasa);
   });
 
   const filas = function (mapa, conPres) {
@@ -6636,8 +6706,8 @@ function api_plan() {
     Object.keys(mapa).forEach(function (c) { claves[c] = true; });
     if (conPres) Object.keys(pres).forEach(function (c) { claves[c] = true; });
     return Object.keys(claves).map(function (c) {
-      const g = mapa[c] || 0, p = conPres ? (pres[c] || 0) : 0;
-      return { categoria: c, gastado: redondear_(g), presupuesto: redondear_(p), queda: p > 0 ? redondear_(p - g) : null };
+      const g = mapa[c] || 0, p = (conPres && pres[c]) || { limite: 0, queda: 0 };
+      return { categoria: c, gastado: redondear_(g), presupuesto: redondear_(p.limite), queda: p.limite > 0 ? redondear_(p.queda) : null };
     }).sort(function (a, b) { return b.gastado - a.gastado; });
   };
 
@@ -6716,6 +6786,7 @@ function api_guardarMetaAhorro(a) {
       const d = h.getDataRange().getValues();
       for (let i = 1; i < d.length; i++) {
         if (String(d[i][0]) === String(a.id)) {
+          if (moneda !== String(d[i][2] || 'PEN').trim() && numero_(d[i][4]) !== 0) throw new Error('Esta meta ya tiene dinero apartado en ' + d[i][2] + '. Retíralo antes de cambiar la moneda.');
           h.getRange(i + 1, 2, 1, 3).setValues([[nombre, moneda, objetivo]]);
           h.getRange(i + 1, 6, 1, 2).setValues([[cat, limite]]);
           return true;
@@ -7019,24 +7090,32 @@ function anaNorm_(t) { return String(t || '').toLowerCase().normalize('NFD').rep
 function anaRango_(a) {
   const hoy = new Date();
   const fin0 = new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate(), 23, 59, 59);
-  const p = String((a && a.periodo) || '').toLowerCase();
+  const p = anaNorm_(a && a.periodo).replace(/ /g, '_');
   const dias = function (n) { return { desde: new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - n + 1), hasta: fin0, etiqueta: 'últimos ' + n + ' días' }; };
-  if (a && a.desde) {
-    const d = fecha_(a.desde), h = a.hasta ? fecha_(a.hasta) : null;
+  const entre = function (d, h, etiqueta) { return { desde: d, hasta: new Date(h.getFullYear(), h.getMonth(), h.getDate(), 23, 59, 59), etiqueta: etiqueta }; };
+  const dia = function (n) { return new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() + n); };
+  if (a && (a.desde || a.hasta)) {
+    const d = a.desde ? fecha_(a.desde) : new Date(2000, 0, 1), h = a.hasta ? fecha_(a.hasta) : null;
+    if (!d || (a.hasta && !h) || (h && h < d)) throw new Error('Fechas inválidas: ' + a.desde + ' a ' + a.hasta);
     if (d) {
       const hasta = h ? new Date(h.getFullYear(), h.getMonth(), h.getDate(), 23, 59, 59) : fin0;
       return { desde: new Date(d.getFullYear(), d.getMonth(), d.getDate()), hasta: hasta, etiqueta: anaIso_(d) + ' a ' + anaIso_(hasta) };
     }
   }
+  if (p === 'hoy') return entre(dia(0), dia(0), 'hoy');
+  if (p === 'ayer') return entre(dia(-1), dia(-1), 'ayer');
+  const lunes = -((hoy.getDay() + 6) % 7);
+  if (p === 'esta_semana') return entre(dia(lunes), hoy, 'esta semana');
+  if (p === 'semana_pasada') return entre(dia(lunes - 7), dia(lunes - 1), 'semana pasada');
+  const nd = p.match(/^ultimos_(\d+)(_dias)?$/), am = p.match(/^(\d{4})(?:_(\d{1,2}))?$/);
+  if (nd && +nd[1] > 0) return dias(+nd[1]);
+  if (am) return am[2] ? entre(new Date(+am[1], am[2] - 1, 1), new Date(+am[1], +am[2], 0), am[1] + '-' + am[2]) : entre(new Date(+am[1], 0, 1), new Date(+am[1], 11, 31), 'año ' + am[1]);
   if (p === 'este_mes') return { desde: anaInicioMes_(hoy), hasta: fin0, etiqueta: 'este mes' };
   if (p === 'mes_pasado') return { desde: anaInicioMes_(hoy, -1), hasta: anaFinMes_(hoy, -1), etiqueta: 'mes pasado' };
-  if (p === 'ultimos_7') return dias(7);
-  if (p === 'ultimos_30') return dias(30);
-  if (p === 'ultimos_180') return dias(180);
-  if (p === 'ultimos_365') return dias(365);
   if (p === 'este_ano') return { desde: new Date(hoy.getFullYear(), 0, 1), hasta: fin0, etiqueta: 'este año' };
   if (p === 'ano_pasado') return { desde: new Date(hoy.getFullYear() - 1, 0, 1), hasta: new Date(hoy.getFullYear() - 1, 11, 31, 23, 59, 59), etiqueta: 'año pasado' };
   if (p === 'todo') return { desde: new Date(2000, 0, 1), hasta: fin0, etiqueta: 'todo el historial' };
+  if (p) throw new Error('No conozco el periodo "' + a.periodo + '".');   // antes calculaba 90 días sin avisar
   return dias(90);
 }
 
@@ -7046,16 +7125,20 @@ function anaFiltrar_(a, rango) {
   const cat = a && a.categoria ? anaNorm_(a.categoria) : '';
   const sub = a && a.subcategoria ? anaNorm_(a.subcategoria) : '';
   const txt = a && a.texto ? anaNorm_(a.texto) : '';
+  const palabras = txt ? txt.split(' ') : [];
   const cuenta = a && a.cuenta ? anaNorm_(a.cuenta) : '';
+  const existe = function (q, campos) { return base.some(function (m) { return anaNorm_(campos(m)).indexOf(q) !== -1; }); };
+  if (cat && !existe(cat, function (m) { return m.cat + ' ' + m.sub; })) throw new Error('No hay movimientos con la categoría "' + a.categoria + '". Categorías: ' + anaCategoriasTexto_());
+  if (cuenta && !existe(cuenta, function (m) { return m.cuenta; })) throw new Error('No hay movimientos con la cuenta "' + a.cuenta + '".');
   const mn = a && a.monto_min !== undefined && a.monto_min !== '' ? Number(a.monto_min) : null;
   const mx = a && a.monto_max !== undefined && a.monto_max !== '' ? Number(a.monto_max) : null;
   return base.filter(function (m) {
     if (m.f < rango.desde || m.f > rango.hasta) return false;
     if (tipo === 'gasto' && m.ing) return false;
     if (tipo === 'ingreso' && !m.ing) return false;
-    if (cat && anaNorm_(m.cat).indexOf(cat) === -1) return false;
+    if (cat && (anaNorm_(m.cat) + ' ' + anaNorm_(m.sub)).indexOf(cat) === -1) return false;
     if (sub && anaNorm_(m.sub).indexOf(sub) === -1) return false;
-    if (txt && (anaNorm_(m.desc) + ' ' + anaNorm_(m.cat) + ' ' + anaNorm_(m.sub)).indexOf(txt) === -1) return false;
+    if (palabras.length) { const donde = anaNorm_(m.desc) + ' ' + anaNorm_(m.cat) + ' ' + anaNorm_(m.sub); if (!palabras.every(function (w) { return donde.indexOf(w) !== -1; })) return false; }
     if (cuenta && anaNorm_(m.cuenta).indexOf(cuenta) === -1) return false;
     if (mn !== null && m.pen < mn) return false;
     if (mx !== null && m.pen > mx) return false;
@@ -7106,7 +7189,10 @@ function toolResumen_(a) {
   const r = anaRango_(a), l = anaFiltrar_(a, r);
   const ing = l.filter(function (m) { return m.ing; }), gas = l.filter(function (m) { return !m.ing; });
   const I = anaSuma_(ing), G = anaSuma_(gas);
-  const dias = Math.max(1, Math.round((Math.min(r.hasta, new Date()) - r.desde) / 86400000) + 1);
+  const primero = l.reduce(function (x, m) { return !x || m.f < x ? m.f : x; }, null);
+  const ini = r.desde.getFullYear() === 2000 && primero ? primero : r.desde;   // "todo": desde tu primer movimiento, no desde el año 2000
+  const fin = new Date(Math.min(r.hasta, new Date()));
+  const dias = Math.max(1, Math.round((new Date(fin.getFullYear(), fin.getMonth(), fin.getDate()) - new Date(ini.getFullYear(), ini.getMonth(), ini.getDate())) / 86400000) + 1);
   return {
     periodo: r.etiqueta, desde: anaIso_(r.desde), hasta: anaIso_(r.hasta < new Date() ? r.hasta : new Date()),
     ingresos: anaN_(I), gastos: anaN_(G), ahorro: anaN_(I - G), tasaAhorroPct: I > 0 ? anaN_((I - G) / I * 100) : null,
@@ -7142,13 +7228,26 @@ function toolSerieMensual_(a) {
   };
 }
 
+/** Periodo inmediatamente anterior: el año previo, el mes previo o los mismos días hacia atrás */
+function anaAnterior_(r) {
+  const d = r.desde, dias = Math.round((r.hasta - d) / 86400000);
+  if (d.getDate() === 1 && d.getMonth() === 0 && (r.etiqueta === 'este año' || dias > 360)) return { desde: new Date(d.getFullYear() - 1, 0, 1), hasta: new Date(d.getFullYear() - 1, 11, 31, 23, 59, 59), etiqueta: 'año anterior' };
+  if (d.getDate() === 1 && dias <= 31) return { desde: anaInicioMes_(d, -1), hasta: anaFinMes_(d, -1), etiqueta: 'mes anterior' };
+  return { desde: new Date(d.getFullYear(), d.getMonth(), d.getDate() - dias), hasta: new Date(d.getTime() - 1000), etiqueta: dias + ' días anteriores' };
+}
+
 function toolComparar_(a) {
   const ra = anaRango_({ periodo: a.periodo_a, desde: a.a_desde, hasta: a.a_hasta });
-  const rb = anaRango_({ periodo: a.periodo_b, desde: a.b_desde, hasta: a.b_hasta });
+  const sinB = !a.periodo_b && !a.b_desde && !a.b_hasta;
+  const rb = sinB ? anaAnterior_(ra) : anaRango_({ periodo: a.periodo_b, desde: a.b_desde, hasta: a.b_hasta });
   const por = String(a.agrupar || 'categoria');
   const tipo = a.tipo || 'gasto';
   const f = function (r) { const l = anaFiltrar_({ tipo: tipo, categoria: a.categoria, texto: a.texto, cuenta: a.cuenta }, r); const g = {}; l.forEach(function (m) { const k = anaClave_(m, por); g[k] = (g[k] || 0) + m.pen; }); return { total: anaSuma_(l), g: g, n: l.length }; };
   const A = f(ra), B = f(rb);
+  // un periodo en curso contra uno completo no es parejo: también se da la referencia cortada al mismo día
+  const largo = Math.min(ra.hasta, new Date()) - ra.desde;
+  const corte = ra.hasta >= new Date() && rb.hasta - rb.desde > largo + 86400000 ? new Date(rb.desde.getTime() + largo) : null;
+  const parejo = corte ? f({ desde: rb.desde, hasta: corte }) : null;
   const claves = {}; Object.keys(A.g).concat(Object.keys(B.g)).forEach(function (k) { claves[k] = 1; });
   const filas = Object.keys(claves).map(function (k) {
     const x = A.g[k] || 0, y = B.g[k] || 0;
@@ -7157,12 +7256,13 @@ function toolComparar_(a) {
   return {
     periodoA: ra.etiqueta + ' (' + anaIso_(ra.desde) + ' a ' + anaIso_(ra.hasta) + ')', periodoB: rb.etiqueta + ' (' + anaIso_(rb.desde) + ' a ' + anaIso_(rb.hasta) + ')',
     tipo: tipo, totalA: anaN_(A.total), totalB: anaN_(B.total), diferencia: anaN_(A.total - B.total), cambioPct: B.total > 0 ? anaN_((A.total / B.total - 1) * 100) : null,
-    agrupadoPor: por, mayoresCambios: filas, nota: 'A = periodo más reciente a comparar, B = periodo de referencia. Si un periodo es más corto, la comparación no es pareja.'
+    comparacionPareja: parejo ? { totalB_alMismoDia: anaN_(parejo.total), hasta: anaIso_(corte), diferencia: anaN_(A.total - parejo.total), cambioPct: parejo.total > 0 ? anaN_((A.total / parejo.total - 1) * 100) : null } : null,
+    agrupadoPor: por, mayoresCambios: filas, nota: 'A = periodo más reciente a comparar, B = periodo de referencia. Si hay comparacionPareja, úsala para decir si va mejor o peor; el total completo es solo referencia. mayoresCambios compara periodos completos.'
   };
 }
 
 function toolBuscar_(a) {
-  const r = anaRango_(a.desde || a.periodo ? a : { periodo: 'todo' });
+  const r = anaRango_(a.desde || a.hasta || a.periodo ? a : { periodo: 'todo' });
   const l = anaFiltrar_(a, r).sort(function (x, y) { return y.f - x.f; });
   const lim = Math.min(Math.max(Number(a.limite) || 15, 1), 40);
   return {
@@ -7246,7 +7346,7 @@ function anomalias_(rango) {
 }
 
 function toolAnomalias_(a) {
-  const r = anaRango_(a.desde || a.periodo ? a : { periodo: 'ultimos_90' });
+  const r = anaRango_(a.desde || a.hasta || a.periodo ? a : { periodo: 'ultimos_90' });
   const l = anomalias_(r);
   return { periodo: r.etiqueta, senales: l.slice(0, 15), nota: 'Son señales para REVISAR, no prueba de error ni fraude.' };
 }
@@ -7259,12 +7359,37 @@ function toolEstado_() {
   cuentas.forEach(function (c) { if (c.tipo !== 'Inversion') liquidoPorMoneda[c.moneda] = anaN_((liquidoPorMoneda[c.moneda] || 0) + c.saldo); });
   out.liquidoPorMoneda = liquidoPorMoneda;
   try { const c = contextoAsesor_(); out.tarjetas = c.tarjetas; out.tarjetaPendiente = c.tarjetaPendiente; out.presupuestos = c.presupuestos; out.metas = c.metas; out.proximosMovimientos = c.proximosMovimientos; out.posicionesBolsa = c.posicionesBolsa; out.inversiones = c.inversiones; } catch (e) { /* opcional */ }
-  try {
-    const po = leerHoja_('PrestamosOtorgados'), porCobrar = [];
-    for (let i = 1; i < po.length; i++) if (po[i][0] !== '' && String(po[i][9]).trim() !== 'Pagado') porCobrar.push({ persona: String(po[i][1]), moneda: String(po[i][2]), saldo: numero_(po[i][10]), desde: String(po[i][5] ? fechaISO_(fecha_(po[i][5]) || new Date()) : '') });
-    out.meDeben = porCobrar.slice(0, 30);
-  } catch (e) { /* opcional */ }
+  try { const dd = toolDeudas_({}); out.meDeben = dd.meDeben.totales; out.yoDebo = dd.yoDebo.totales; } catch (e) { /* opcional */ }
   return out;
+}
+
+/** Quién te debe y a quién le debes: totales por persona y moneda, y cada deuda con su fecha */
+function toolDeudas_(a) {
+  const q = anaNorm_(a.persona);
+  const leer = function (hoja, iEstado, iSaldo, iFecha, iConcepto) {
+    const lista = [], tot = {};
+    leerHoja_(hoja).slice(1).forEach(function (f) {
+      if (f[0] === '' || String(f[iEstado]).trim() === 'Pagado' || (q && anaNorm_(f[1]).indexOf(q) === -1)) return;
+      const x = { persona: String(f[1]), moneda: String(f[2]), saldo: numero_(f[iSaldo]), desde: fechaISO_(f[iFecha]), concepto: iConcepto ? String(f[iConcepto] || '') : '' };
+      if (!(x.saldo > 0)) return;
+      lista.push(x);
+      const k = anaNorm_(x.persona) + '|' + x.moneda;
+      if (!tot[k]) tot[k] = { persona: x.persona, moneda: x.moneda, total: 0, deudas: 0 };
+      tot[k].total = redondear_(tot[k].total + x.saldo); tot[k].deudas++;
+    });
+    return { totales: Object.keys(tot).map(function (k) { return tot[k]; }), detalle: lista.slice(0, 40) };
+  };
+  return { meDeben: leer('PrestamosOtorgados', 9, 10, 7, 12), yoDebo: leer('Deudas', 8, 9, 6, 0), nota: 'Saldos pendientes en su propia moneda.' };
+}
+
+/** Importe de un argumento en soles: entiende "USD 1000", "$1000" o el argumento moneda */
+function anaMontoPEN_(v, moneda) {
+  if (v === undefined || v === null || v === '') return 0;
+  const t = String(v);
+  const mon = /usd|\$|d[oó]lar/i.test(t) ? 'USD' : (/eur|€/i.test(t) ? 'EUR' : (/pen|s\/|sol/i.test(t) ? 'PEN' : String(moneda || 'PEN').toUpperCase()));
+  const n = typeof v === 'number' ? v : numero_(t.replace(/[^\d.,\-]/g, '').replace(/^[.,]+/, ''));
+  if (!isFinite(n) || (!n && !/0/.test(t))) throw new Error('No entendí el monto "' + v + '".');
+  return convertirAPEN_(n, validarMoneda_(mon), anaBase_().tasa);
 }
 
 /** Simula cuánto efectivo tendrías mes a mes. Parte de tu promedio real de los últimos 3 meses completos */
@@ -7275,8 +7400,8 @@ function toolSimular_(a) {
   let liquido = 0;
   obtenerCuentasActivas_().forEach(function (c) { if (c.tipo !== 'Inversion') liquido += convertirAPEN_(c.saldo, c.moneda, tasa); });
   const n = Math.min(Math.max(Number(a.meses) || 12, 1), 36);
-  const dI = Number(a.ingresos_pct) || 0, mI = Number(a.ingresos_monto) || 0, dG = Number(a.gastos_pct) || 0, mG = Number(a.gastos_monto) || 0;
-  const sinIng = Number(a.sin_ingresos_meses) || 0, unico = Number(a.gasto_unico) || 0, mesUnico = Math.min(Math.max(Number(a.mes_gasto_unico) || 1, 1), n);
+  const dI = Number(a.ingresos_pct) || 0, mI = anaMontoPEN_(a.ingresos_monto, a.moneda), dG = Number(a.gastos_pct) || 0, mG = anaMontoPEN_(a.gastos_monto, a.moneda);
+  const sinIng = Number(a.sin_ingresos_meses) || 0, unico = anaMontoPEN_(a.gasto_unico, a.moneda), mesUnico = Math.min(Math.max(Number(a.mes_gasto_unico) || 1, 1), n);
   const rend = (Number(a.rendimiento_anual_pct) || 0) / 100 / 12;
   const ing1 = ing0 * (1 + dI / 100) + mI, gas1 = gas0 * (1 + dG / 100) + mG;
   const meses = [];
@@ -7297,28 +7422,29 @@ function toolSimular_(a) {
 }
 
 function toolMeta_(a) {
-  const meta = Number(a.meta), ahorro = Number(a.ahorro_mensual);
+  const meta = anaMontoPEN_(a.meta, a.moneda), ahorro = anaMontoPEN_(a.ahorro_mensual, a.moneda);
   const serie = anaPorMes_(7).filter(function (x) { return !x.parcial; }).slice(-3);
   const prom = anaMedia_(serie.map(function (x) { return x.ahorro; }));
   const aporte = ahorro > 0 ? ahorro : prom;
-  const actual = Number(a.actual) || 0;
+  const actual = anaMontoPEN_(a.actual, a.moneda);
   if (!(meta > 0)) return { error: 'Falta el monto de la meta.' };
   if (!(aporte > 0)) return { error: 'Con tu ahorro mensual actual (' + anaN_(prom) + ') no se llega a la meta: no hay ahorro positivo.', ahorroMensualPromedio: anaN_(prom) };
   const meses = Math.ceil(Math.max(meta - actual, 0) / aporte);
-  return { meta: meta, yaTienes: actual, aporteMensualUsado: anaN_(aporte), ahorroMensualRealPromedio: anaN_(prom), mesesParaLlegar: meses, anios: anaN_(meses / 12), nota: 'Sin rendimiento ni inflación.' };
+  return { metaPedida: a.meta, monedaPedida: a.moneda || 'PEN', meta: anaN_(meta), yaTienes: anaN_(actual), aporteMensualUsado: anaN_(aporte), ahorroMensualRealPromedio: anaN_(prom), mesesParaLlegar: meses, anios: anaN_(meses / 12), nota: 'Importes en soles equivalentes. Sin rendimiento ni inflación.' };
 }
 
 var HERRAMIENTAS_ = {
   resumen: { f: toolResumen_, d: 'Ingresos, gastos, ahorro, tasa de ahorro, promedios de un periodo (acepta filtros categoria, texto, cuenta, tipo). args: periodo|desde,hasta' },
   agrupar: { f: toolAgrupar_, d: 'Totales agrupados. args: agrupar = categoria|subcategoria|cuenta|medio|dia_semana|mes|descripcion|tipo, tipo = gasto|ingreso, periodo|desde,hasta, categoria, texto, cuenta, monto_min, monto_max, top' },
   serie_mensual: { f: toolSerieMensual_, d: 'Ingresos, gastos y ahorro mes a mes, mejor y peor mes. args: meses (2-36)' },
-  comparar: { f: toolComparar_, d: 'Compara dos periodos y muestra qué cambió más. args: periodo_a|a_desde,a_hasta, periodo_b|b_desde,b_hasta, tipo = gasto|ingreso, agrupar, categoria, texto' },
-  buscar: { f: toolBuscar_, d: 'Busca movimientos concretos y suma lo que encuentre (por comercio, persona, viaje, palabra). args: texto, categoria, subcategoria, cuenta, tipo, periodo|desde,hasta, monto_min, monto_max, limite' },
+  comparar: { f: toolComparar_, d: 'Compara dos periodos y muestra qué cambió más. args: periodo_a|a_desde,a_hasta (el más reciente), periodo_b|b_desde,b_hasta (el de referencia), tipo = gasto|ingreso, agrupar, categoria, texto' },
+  buscar: { f: toolBuscar_, d: 'Busca movimientos concretos y suma lo que encuentre (por comercio, producto, viaje, palabra de la descripción). args: texto (1 o 2 palabras clave), categoria, subcategoria, cuenta, tipo, periodo|desde,hasta, monto_min, monto_max, limite' },
   recurrentes: { f: toolRecurrentes_, d: 'Pagos fijos y suscripciones detectados, su costo mensual/anual y si subieron de precio. Sin args' },
   anomalias: { f: toolAnomalias_, d: 'Montos atípicos, posibles duplicados, categorías disparadas. args: periodo|desde,hasta' },
-  estado_actual: { f: toolEstado_, d: 'FOTO DE HOY: saldos por cuenta y moneda, patrimonio, tarjetas, presupuestos, metas, próximos pagos, inversiones, quién me debe. Sin args' },
-  simular: { f: toolSimular_, d: 'Escenarios hipotéticos y proyección de efectivo. args: meses, ingresos_pct, ingresos_monto, gastos_pct, gastos_monto, sin_ingresos_meses, gasto_unico, mes_gasto_unico, rendimiento_anual_pct' },
-  meta: { f: toolMeta_, d: 'Cuánto tardas en juntar un monto. args: meta, actual, ahorro_mensual (opcional: usa tu ahorro real)' }
+  estado_actual: { f: toolEstado_, d: 'FOTO DE HOY: saldos por cuenta y moneda, patrimonio, tarjetas, presupuestos, metas, próximos pagos, inversiones. Sin args' },
+  deudas: { f: toolDeudas_, d: 'Quién me debe y a quién le debo, cuánto, desde cuándo y por qué. args: persona (opcional)' },
+  simular: { f: toolSimular_, d: 'Escenarios hipotéticos y proyección de efectivo. args: meses, ingresos_pct, ingresos_monto, gastos_pct, gastos_monto, sin_ingresos_meses, gasto_unico, mes_gasto_unico, rendimiento_anual_pct, moneda = PEN|USD|EUR (la de los montos)' },
+  meta: { f: toolMeta_, d: 'Cuánto tardas en juntar un monto. args: meta, actual, ahorro_mensual (opcional: usa tu ahorro real), moneda = PEN|USD|EUR (la de los montos)' }
 };
 
 function ejecutarHerramienta_(nombre, args) {
@@ -7338,8 +7464,15 @@ function anaCatalogoTexto_() {
 function anaCategoriasTexto_() {
   try {
     const top = {};
-    anaBase_().lista.forEach(function (m) { if (!m.ing) top[m.cat] = (top[m.cat] || 0) + m.pen; });
-    return Object.keys(top).sort(function (a, b) { return top[b] - top[a]; }).slice(0, 25).join(', ');
+    anaBase_().lista.forEach(function (m) {
+      if (m.ing) return;
+      const t = top[m.cat] = top[m.cat] || { v: 0, s: {} };
+      t.v += m.pen; if (m.sub) t.s[m.sub] = (t.s[m.sub] || 0) + m.pen;
+    });
+    return Object.keys(top).sort(function (a, b) { return top[b].v - top[a].v; }).slice(0, 25).map(function (c) {
+      const s = top[c].s, l = Object.keys(s).sort(function (a, b) { return s[b] - s[a]; }).slice(0, 5);
+      return c + (l.length ? ' (' + l.join(', ') + ')' : '');
+    }).join('; ');
   } catch (e) { return ''; }
 }
 
@@ -7348,49 +7481,71 @@ function anaPlan_(mensajes) {
   const system = 'Eres el planificador de un analista financiero personal. Decides qué herramientas de cálculo hacen falta para responder la última pregunta del usuario con SUS datos reales. ' +
     'Hoy es ' + fechaISO_(hoy) + ' (' + DIAS_ES_[hoy.getDay()] + '). Las fechas van como AAAA-MM-DD. Si no dice periodo, usa periodo "ultimos_90" para análisis y "ultimos_365" para tendencias.\n' +
     'Herramientas:\n' + anaCatalogoTexto_() + '\n' +
-    'Periodos válidos: este_mes, mes_pasado, ultimos_7, ultimos_30, ultimos_90, ultimos_180, ultimos_365, este_ano, ano_pasado, todo.\n' +
-    'Categorías de gasto del usuario (por monto): ' + anaCategoriasTexto_() + '\n' +
+    'Periodos válidos: hoy, ayer, esta_semana, semana_pasada, este_mes, mes_pasado, ultimos_7, ultimos_30, ultimos_90, ultimos_180, ultimos_365, este_ano, ano_pasado, todo, un mes como 2026-11 o un año como 2025. Para otras fechas usa desde y hasta.\n' +
+    'Categorías de gasto del usuario, con sus subcategorías: ' + anaCategoriasTexto_() + '\n' +
+    'Cuentas: ' + Object.keys(anaBase_().nombres).map(function (k) { return anaBase_().nombres[k]; }).filter(function (x, i, l) { return l.indexOf(x) === i; }).join(', ') + '\n' +
     'Reglas: usa de 1 a 4 herramientas; para decisiones de compra o viaje combina estado_actual + serie_mensual + simular (gasto_unico) + recurrentes. ' +
-    'Para preguntas sobre un comercio, persona o viaje usa buscar. Usa el contexto de la conversación para entender preguntas cortas ("¿y el año pasado?"). ' +
+    'Usa los nombres de categoría tal como están en la lista (si dice "comida", elige la categoría que corresponda). Para un comercio, producto o viaje usa buscar; para quién debe a quién usa deudas. Usa el contexto de la conversación para entender preguntas cortas ("¿y el año pasado?"). ' +
     'Si es un saludo o algo que no necesita datos, devuelve la lista vacía. No inventes herramientas. ' +
     'Responde SOLO con JSON: {"herramientas":[{"nombre":"","args":{}}]}';
-  const conv = mensajes.slice(-6).map(function (m) { return (m.rol === 'asesor' ? 'ASISTENTE: ' : 'USUARIO: ') + m.texto; }).join('\n');
-  const j = extraerJSON_(iaTexto_(system, conv, 700));
-  return (Array.isArray(j.herramientas) ? j.herramientas : []).filter(function (h) { return h && HERRAMIENTAS_[h.nombre]; }).slice(0, 4);
+  const conv = mensajes.map(function (m) { return (m.rol === 'asesor' ? 'ASISTENTE: ' : 'USUARIO: ') + m.texto + (m.plan ? '\n[herramientas que usó: ' + m.plan + ']' : ''); }).join('\n');
+  const j = iaJSON_(system, conv, 700);
+  const pedidas = Array.isArray(j.herramientas) ? j.herramientas : [];
+  const validas = pedidas.filter(function (h) { return h && HERRAMIENTAS_[h.nombre]; }).slice(0, 4);
+  if (pedidas.length && !validas.length) throw new Error('La IA no supo qué calcular. Prueba con otras palabras.');
+  return validas;
 }
 
 var SYSTEM_ANALISTA_ = 'Eres el analista financiero personal del usuario (vive en Trujillo, Perú; soles, dólares y euros). ' +
   'Recibes RESULTADOS DE CÁLCULO hechos sobre sus movimientos reales. Habla en español directo y profesional: sin halagos, sin suavizar, sin relleno. ' +
   'REGLAS: (1) Usa únicamente cifras que aparezcan en los resultados; no inventes ni recalcules de memoria; si algo no está, di qué dato falta. ' +
   '(2) Indica el periodo y la moneda de cada cifra (los importes están en soles equivalentes salvo que se diga otra cosa). ' +
-  '(3) Distingue siempre entre DATO (lo registrado), ESTIMACIÓN/PROYECCIÓN (cálculo con supuestos) y OPINIÓN o recomendación. Las proyecciones no son garantías. ' +
+  '(3) Empieza respondiendo directamente lo que preguntó, con la cifra. Deja claro qué es un cálculo con supuestos y qué es tu opinión, sin poner etiquetas ni explicar tu método. Si un resultado trae "error" o no cubre la pregunta, dilo en una frase y no lo reemplaces por otros datos. ' +
   '(4) Una anomalía es una señal para revisar, no una acusación; un patrón observado no prueba una causa. ' +
   '(5) Si hay pocos datos, dilo. Si el tipo de cambio es de respaldo, adviértelo. ' +
   '(6) Respuesta corta y accionable: máximo 200 palabras salvo que pida un informe; usa **negritas** para cifras clave y viñetas "- " solo si ayudan. Cierra con el siguiente paso concreto cuando aplique. ' +
   '(7) Para inversiones y bolsa habla de riesgos y horizonte, sin prometer rentabilidad. No ejecutas operaciones: solo analizas y sugieres.';
 
+/** Si los resultados no caben, acorta la lista más larga (y lo anota) en vez de cortar el JSON por la mitad */
+function anaRecortar_(resultados, max) {
+  for (let n = 0; n < 40 && JSON.stringify(resultados).length > max; n++) {
+    let mayor = null;
+    const ver = function (o, raiz) {
+      Object.keys(o || {}).forEach(function (k) {
+        const v = o[k];
+        if (!v || typeof v !== 'object') return;
+        if (Array.isArray(v) && v.length > 3) { const t = JSON.stringify(v).length; if (!mayor || t > mayor.t) mayor = { o: o, k: k, t: t, raiz: raiz }; }
+        ver(v, raiz);
+      });
+    };
+    resultados.forEach(function (r) { ver(r.resultado, r); });
+    if (!mayor) return;
+    mayor.o[mayor.k] = mayor.o[mayor.k].slice(0, Math.ceil(mayor.o[mayor.k].length / 2));
+    mayor.raiz.listasRecortadas = true;
+  }
+}
+
 function api_analista(a) {
   const prov = iaProveedor_();
   if (!prov) throw new Error('Para hablar con el analista agrega GEMINI_API_KEY (gratis en aistudio.google.com/apikey) o ANTHROPIC_API_KEY en las propiedades del script.');
   const mensajes = (Array.isArray(a.mensajes) ? a.mensajes : []).slice(-10).map(function (m) {
-    return { rol: m.rol === 'asesor' ? 'asesor' : 'user', texto: String(m.texto || '').substring(0, 1500) };
+    return { rol: m.rol === 'asesor' ? 'asesor' : 'user', texto: String(m.texto || '').substring(0, 1500), plan: m.plan ? String(m.plan).substring(0, 600) : '' };
   }).filter(function (m) { return m.texto.trim(); });
   if (!mensajes.length || mensajes[mensajes.length - 1].rol !== 'user') throw new Error('Escribe tu pregunta.');
   ANA_ = null;
 
-  let plan = [], planError = '';
-  try { plan = anaPlan_(mensajes); } catch (e) { planError = e.message; }
+  const plan = anaPlan_(mensajes);   // si falla se avisa: responder con otros datos confundía más
   const resultados = plan.map(function (h) { return { herramienta: h.nombre, args: h.args || {}, resultado: ejecutarHerramienta_(h.nombre, h.args) }; });
-  if (!resultados.length && planError) resultados.push({ herramienta: 'estado_actual', args: {}, resultado: ejecutarHerramienta_('estado_actual', {}) });   // plan B: foto de hoy
+  anaRecortar_(resultados, 24000);
 
   const system = SYSTEM_ANALISTA_ + '\n\nFecha de hoy: ' + fechaISO_(new Date()) + '.' + (anaBase_().tasa.respaldo ? ' AVISO: el tipo de cambio es de respaldo.' : '') +
-    '\n\nRESULTADOS DE CÁLCULO (JSON):\n' + (resultados.length ? JSON.stringify(resultados).substring(0, 24000) : '(ninguno: la pregunta no necesitó datos)');
+    '\n\nRESULTADOS DE CÁLCULO (JSON):\n' + (resultados.length ? JSON.stringify(resultados) : '(ninguno: la pregunta no necesitó datos)');
   const conv = mensajes.map(function (m) { return (m.rol === 'asesor' ? 'ASISTENTE: ' : 'USUARIO: ') + m.texto; }).join('\n') + '\nASISTENTE:';
   const texto = iaTexto_(system, conv, 1100);
   ANA_ = null;
   return {
     respuesta: String(texto).trim().replace(/^ASISTENTE:\s*/i, ''), proveedor: prov,
-    herramientas: resultados.map(function (r) { return { nombre: r.herramienta, args: r.args }; }), avisoPlan: planError
+    herramientas: resultados.map(function (r) { return { nombre: r.herramienta, args: r.args }; })
   };
 }
 
@@ -7500,7 +7655,7 @@ function perfilNarrativa_(o, arq, hallazgos) {
     'Responde SOLO con JSON: {"resumen":"2-3 frases","fortalezas":["..."],"debilidades":["..."],"habitos":["patrones observados, sin asumir causas"],"siguiente_paso":"una acción concreta"}. ' +
     'Máximo 3 elementos por lista, cada uno de una línea con cifras de los datos.';
   const datos = { arquetipo: arq, indicadores: o.indicadores.map(function (x) { return { titulo: x.titulo, valor: x.valor, nivel: x.nivel, texto: x.texto }; }), mensual: o.mensual, hallazgos: hallazgos };
-  return extraerJSON_(iaTexto_(system, JSON.stringify(datos), 900));
+  return iaJSON_(system, JSON.stringify(datos), 900);
 }
 
 function api_perfil(a) {
@@ -7796,6 +7951,7 @@ function procesarCorreoBancario_(m) {
   const banco = escaparMd_(String(de).replace(/<.*>/, '').trim() || 'tu banco');
   j.acciones.slice(0, 3).forEach(function (a) {
     if (a.accion !== 'registrar' || !(Number(a.monto) > 0) || (a.tipo !== 'gasto' && a.tipo !== 'ingreso')) return;
+    a.moneda = monedaDeAccion_(a);
     a.notas = 'Desde correo · ' + asunto.substring(0, 60);
     const dup = posibleDuplicado_(Number(a.monto), a.moneda || 'PEN', a.fecha ? fecha_(a.fecha) : m.getDate(), a.tipo === 'gasto');
     if (dup) {
@@ -7821,10 +7977,10 @@ function interpretarCorreoIA_(de, asunto, cuerpo, fechaCorreo) {
     '- "Realizaste un consumo con tu Tarjeta de Crédito X" → gasto, medio tarjeta, tarjeta = X. "Tarjeta de Débito X" → gasto, medio debito, cuenta = X.\n' +
     '- "Recepción de Yapeo/Plin/transferencia recibida" → ingreso a la cuenta del banco que envía el correo (Yape es del BCP). "Pago exitoso" de Yape o "yapeo enviado" → gasto, cuenta BCP.\n' +
     '- descripcion: el comercio o la persona, corto y legible (ej. "Mercado Pago", "Yape de Juan Pérez"), sin números de operación.\n' +
-    '- Si el destinatario o el que envía es el propio usuario (Piero Gallo) o es "pago de tarjeta de crédito propia", es un movimiento entre sus cuentas: devuelve acciones vacías y agrega "propia": true.\n' +
+    '- El correo siempre saluda al usuario o lo nombra como titular: eso NO lo hace un movimiento propio. Solo es entre sus cuentas si la OTRA parte (quien le envía el dinero que recibe, o quien recibe el que él envía) también es Piero Gallo (o Piero Matteo Gallo), o si es "pago de tarjeta de crédito propia": en ese caso devuelve acciones vacías y agrega "propia": true.\n' +
     '- Elige categoría y subcategoría de su lista según el comercio.';
-  const texto = 'Remitente: ' + de + '\nAsunto: ' + asunto + '\n' + cuerpo + extra;
-  return interpretarMensajeIA_(texto, null);
+  const texto = 'Remitente: ' + de + '\nAsunto: ' + asunto + '\n' + cuerpo;
+  return interpretarMensajeIA_(texto, null, extra);
 }
 
 /* ==== 34_Correcciones.gs ==== */
@@ -7853,6 +8009,27 @@ function esDeudorConocido_(nombre) {
 }
 
 /** Gasto que de verdad es tuyo (para resúmenes, presupuestos y reportes) */
+/**
+ * ID de la deuda que creó una compra con tarjeta para otra persona, o null si no se puede saber cuál es.
+ * Si esa persona ya te devolvió algo no deja borrar la compra.
+ */
+function deudaDeCompraParaOtro_(m, movs) {
+  const para = String(m.notas || '').match(/(?:^|· )Compra para ([^·]+)/);
+  if (!para || /Dividido #/.test(m.notas)) return null;
+  const grupo = String(m.notas).match(/Cuotas #\w+ /);
+  const partes = grupo ? movs.filter(function (x) { return x.notas.indexOf(grupo[0]) !== -1 && String(x.categoria) !== 'Intereses y comisiones'; }) : [m];
+  const total = redondear_(partes.reduce(function (s, x) { return s + x.monto; }, 0));
+  const dia = fechaISO_(new Date(Math.min.apply(null, partes.map(function (x) { return x.fecha.getTime(); }))));
+  const desc = normNombre_(m.descripcion);
+  const l = leerHoja_('PrestamosOtorgados').slice(1).filter(function (f) {
+    return f[0] !== '' && normNombre_(f[1]) === normNombre_(para[1]) && String(f[2]).trim() === m.moneda && Math.abs(numero_(f[3]) - total) < 0.005 &&
+      fechaISO_(f[7]) === dia && (f[11] === '' || f[11] === undefined) && !f[13] && normNombre_(f[12]) && desc.indexOf(normNombre_(f[12])) !== -1;
+  });
+  if (l.length !== 1) return null;
+  if (String(l[0][9]).trim() === 'Pagado' || Math.abs(numero_(l[0][10]) - numero_(l[0][3])) > 0.005) throw new Error(l[0][1] + ' ya te devolvió parte de esta compra. Primero revierte ese cobro.');
+  return l[0][0];
+}
+
 function esGastoPropio_(m) {
   return esGasto_(m.tipo) && !esCompraParaOtro_(m);
 }

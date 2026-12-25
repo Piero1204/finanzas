@@ -52,6 +52,7 @@ self.__host = {
     const h = bolsa ? {} : (o.headers || {});
     Object.keys(h).forEach(function (k) { x.setRequestHeader(k, h[k]); });
     if (o.contentType && !h['Content-Type']) x.setRequestHeader('Content-Type', o.contentType);
+    if (/generativelanguage/.test(url)) x.timeout = 30000;   // un modelo colgado no bloquea a los demás
     x.send(o.payload === undefined ? null : o.payload);
     return { status: x.status, text: x.responseText };
   }
@@ -112,6 +113,12 @@ const ops = {
   llamar: function (a) { return self.apiLlamar(a.nombre, a.args, a.token); }
 };
 
+function memoriaIA() {
+  const o = {};
+  ['gem_modelos', 'ia_rec', 'ia_perfil'].forEach(function (k) { if (self.__cache[k]) o[k] = self.__cache[k]; });
+  return o;
+}
+
 let cola = Promise.resolve();
 self.onmessage = function (ev) {
   const m = ev.data;
@@ -122,11 +129,12 @@ self.onmessage = function (ev) {
       if (soloConsulta && (m.op !== 'llamar' || !['analista', 'perfil', 'recomendaciones'].includes(m.a?.nombre))) {
         throw new Error('Este proceso solo atiende análisis.');
       }
+      if (soloConsulta && m.cache) Object.assign(self.__cache, m.cache);   // este proceso se crea en cada consulta: recibe lo que ya sabía
       res = ops[m.op](m.a || {});
     } catch (e) { err = e.message || String(e); }
     const g = !soloConsulta && (pendiente || m.op === 'borrarTodo' || m.op === 'importar') ? guardar() : Promise.resolve();
     return g.then(function () {
-      self.postMessage(err ? { id: m.id, err: err } : { id: m.id, res: res });
+      self.postMessage(Object.assign(err ? { id: m.id, err: err } : { id: m.id, res: res }, soloConsulta ? { cache: memoriaIA() } : {}));
     }).catch(function (e) {
       self.postMessage({ id: m.id, err: 'No se pudo guardar en este dispositivo: ' + e.message });
     });
