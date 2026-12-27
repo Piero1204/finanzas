@@ -27,6 +27,7 @@ function serializar(store) {
 function restaurar(txt) {
   const o = JSON.parse(txt, function (k, v) { return v && typeof v === 'object' && v.$d !== undefined && Object.keys(v).length === 1 ? new Date(v.$d) : v; });
   const st = self.__store;
+  self.AJUSTES_MEM_ = null;   // los ajustes que recordaba eran de los datos anteriores
   st.sheets = {}; st.props = o.props || {}; st.nextId = o.nextId || 1;
   (o.sheets || []).forEach(function (s) { const h = new self.Sheet(s.name, s.id); h.d = s.d; st.sheets[s.name] = h; });
 }
@@ -106,7 +107,7 @@ const ops = {
     delete props.ESTRUCTURA_VERSION;
     return true;
   },
-  borrarTodo: function () { const st = self.__store; st.sheets = {}; st.props = {}; st.nextId = 1; return true; },
+  borrarTodo: function () { self.AJUSTES_MEM_ = null; const st = self.__store; st.sheets = {}; st.props = {}; st.nextId = 1; return true; },
   setProp: function (a) { if (!/^(GEMINI_API_KEY|GEMINI_MODEL)$/.test(a.k)) throw new Error('No permitido.'); const P = self.PropertiesService.getScriptProperties(); if (String(a.v || '').trim()) P.setProperty(a.k, a.v); else P.deleteProperty(a.k); return true; },
   getProp: function (a) { if (!/^(GEMINI_API_KEY)$/.test(a.k)) throw new Error('No permitido.'); return !!self.PropertiesService.getScriptProperties().getProperty(a.k); },
   tareas: function () { return self.tareasLocales_(); },

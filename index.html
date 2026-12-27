@@ -18,7 +18,7 @@
 <script src="jspdf.umd.min.js"></script>
 <script src="jspdf.plugin.autotable.min.js"></script>
 <script>(function(){
-window.LOCAL_MODE=true;window.APP_VER='20261227-1';
+window.LOCAL_MODE=true;window.APP_VER='20261227-2';
 let w=null,n=0;const pend={};
 try{
   w=new Worker('worker.js?v='+window.APP_VER);
@@ -821,7 +821,11 @@ async function guardarPsico(boton,datos,ok,luego){
     await hacer(boton,()=>api('guardarPsicologia',Object.assign({token:tok()},datos)),ok,false);
     try{const m=JSON.parse(localStorage.getItem('iaMem')||'{}');delete m.ia_perfil;localStorage.setItem('iaMem',JSON.stringify(m))}catch(e){}
     const b=abrirSheet('Un momento',progreso('Actualizando…'));
-    if(hOn())await H.trabajo;
+    // Ya está en la hoja: se anota también aquí para verlo al instante. La lista de espera usa el código que pone la hoja, y Deudas se redibuja al sincronizar: ahí se espera.
+    if(hOn()){
+      if(datos.nuevaEspera||datos.espera||S.tab==='deudas')await H.trabajo;
+      else await LOCALAPI('llamar',{nombre:'guardarPsicologia',args:Object.assign({token:tok()},datos),token:TOKEN})
+    }
     if(b.isConnected||!sheetOn())luego()
   }catch(e){}
 }
