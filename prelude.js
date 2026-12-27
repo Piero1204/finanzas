@@ -181,12 +181,17 @@ function api_datosHoja() {
 })();
 
 perfilNarrativa_ = function (o, arquetipo, hallazgos) {
-  const instrucciones = 'Interpreta hábitos financieros observables en español peruano. No diagnostiques ni atribuyas rasgos fijos o emociones como hechos. ' +
-    'No recites los indicadores. Explica una tensión entre dos hábitos, da una interpretación plausible y una explicación alternativa para cada patrón, vinculándolas a evidencia concreta. ' +
-    'Distingue lo observado de las hipótesis y propone un experimento de una semana que pueda confirmar o refutar la interpretación. ' +
-    'Responde solo JSON con titulo, resumen (3 a 5 frases), habitos (hasta tres textos sobre evidencia, hipótesis y alternativa) y siguiente_paso.';
-  const evidencia = { arquetipo: arquetipo, indicadores: o.indicadores, mensual: o.mensual, hallazgos: hallazgos };
-  return iaJSON_(instrucciones, JSON.stringify(evidencia), 1500);
+  let psico = null;
+  try { const ana = ANA_; psico = psicoParaIA_(); ANA_ = ana; } catch (e) { /* sin psicología se analiza igual */ }
+  const instrucciones = 'Eres un analista de psicología del dinero. Interpreta en español peruano, de tú, con calidez y franqueza, los hábitos y creencias de una persona a partir de datos. ' +
+    'No diagnostiques, no uses etiquetas clínicas ni presentes emociones o causas como hechos: di "puede ser" y da siempre otra explicación posible. ' +
+    'No recites los indicadores: conéctalos. Busca qué necesidad (seguridad, libertad, reconocimiento, cuidado de otros, disfrute) une los patrones, y dónde lo que la persona cree choca con lo que hace. ' +
+    'Si no hay cuestionario, dilo en una frase y apóyate solo en la conducta. Usa solo cifras que estén en los datos. No recomiendes inversiones concretas. ' +
+    'Responde solo JSON: {"titulo":"una frase propia, no genérica","resumen":"4 a 6 frases","motor":"qué parece moverte, con su evidencia y una explicación alternativa",' +
+    '"tensiones":["hasta 3: creencia o hábito contra otro, con evidencia"],"punto_ciego":"algo que los datos sugieren y la persona quizá no ve","fortaleza":"algo que ya hace bien y cómo usarlo",' +
+    '"preguntas":["2 preguntas abiertas para reflexionar"],"siguiente_paso":"experimento de una semana, concreto y medible"}. Todos los valores son texto.';
+  const evidencia = { arquetipo: arquetipo, indicadores: o.indicadores, mensual: o.mensual, psicologia: psico };
+  return iaJSON_(instrucciones, JSON.stringify(evidencia), 2600);
 };
 
 /* Los detalles abiertos desde el resumen usan la fecha contable del mismo resumen. */

@@ -1192,7 +1192,7 @@ function registrarPrestamoOtorgado(datos) {
     if (datos.cuentaOrigenId !== undefined && datos.cuentaOrigenId !== '' && datos.cuentaOrigenId !== null)
     registrarTransferencia_({
       fecha: fecha, monto: -monto, moneda: moneda, cuentaId: datos.cuentaOrigenId,
-      descripcion: datos.concepto ? 'Compra para ' + datos.deudor + ': ' + datos.concepto : 'Préstamo otorgado a ' + datos.deudor, categoria: 'Prestamos y Deudas',
+      descripcion: datos.concepto ? (datos.prestamo ? 'Préstamo a ' : 'Compra para ') + datos.deudor + ': ' + datos.concepto : 'Préstamo otorgado a ' + datos.deudor, categoria: 'Prestamos y Deudas',
       notas: 'Ref. PrestamoOtorgado #' + id
     });
 
@@ -1257,7 +1257,7 @@ function recordatorioInteresesPrestamos_() {
 
   for (let i = 1; i < datos.length; i++) {
     const f = datos[i];
-    if (String(f[9]).trim() === 'Pagado' || f[0] === '' || f[6] !== 'Mensual') continue;
+    if (String(f[9]).trim() === 'Pagado' || f[0] === '' || f[6] !== 'Mensual' || !(numero_(f[4]) > 0)) continue;   // sin interés no hay nada que recordar
     const inicio = fecha_(f[7]);
     if (!inicio) continue;
     const diaCobro = Math.min(inicio.getDate(), ultimoDiaMes_(hoy));
@@ -2573,7 +2573,7 @@ var API_ESCRITURA_ = ['registrar', 'editarMovimiento', 'eliminarMovimiento', 'tr
   'eliminarCuenta', 'ajustarSaldo', 'editarProgramado', 'cancelarProgramado', 'eliminarProgramado', 'realizarProgramado', 'guardarMeta', 'eliminarMeta',
   'guardarPresupuesto', 'eliminarPresupuesto', 'guardarRecurrente', 'eliminarRecurrente', 'guardarRegla', 'eliminarRegla', 'guardarAjustes',
   'operacionInversion', 'eliminarOperacion', 'crearPrestamo', 'guardarProyecto', 'eliminarProyecto', 'asignarProyecto', 'guardarFondo', 'enviarExportacion', 'compraParaOtro', 'cobrarPersona', 'editarPrestamo', 'cerrarPrestamo', 'renombrarPersona', 'cobrarInteres', 'devolverCapital', 'crearDeuda', 'pagarCuota',
-  'configurarTarjeta','guardarTarjeta','eliminarTarjeta','repararTelegram', 'guardarObjetivos', 'guardarCategoria', 'guardarNaturaleza', 'guardarMetaAhorro', 'eliminarMetaAhorro', 'moverMetaAhorro', 'eliminarCategoria', 'guardarSubcategoria', 'eliminarSubcategoria', 'guardarWatchlist', 'registrarDividido', 'registrarDivision', 'eliminarDivision', 'importarDesdeLocal', 'convertirParaOtro'];
+  'configurarTarjeta','guardarTarjeta','eliminarTarjeta','repararTelegram', 'guardarObjetivos', 'guardarCategoria', 'guardarNaturaleza', 'guardarMetaAhorro', 'eliminarMetaAhorro', 'moverMetaAhorro', 'eliminarCategoria', 'guardarSubcategoria', 'eliminarSubcategoria', 'guardarWatchlist', 'registrarDividido', 'registrarDivision', 'eliminarDivision', 'importarDesdeLocal', 'convertirParaOtro', 'guardarPsicologia'];
 var API_ADMIN_ = ['enviarReporte', 'estadoSistema', 'importarDesdeLocal', 'guardarClaveIA', 'guardarTelegram'];
 
 /**
@@ -3986,6 +3986,7 @@ function actualizarCotizaciones_(tickers, maxEdadMin) {
   const cache = leerCotizaciones_();
   const ahora = new Date();
   const pedir = tickers.filter(function (t) {
+    if (esFondoSinBolsa_(t)) return false;
     const c = cache[t];
     return !c || !c.fecha || (ahora - c.fecha) / 60000 >= maxEdadMin;
   });
@@ -4159,7 +4160,7 @@ function historialAccion_(ticker, rango) {
 function dividendosSugeridos_() {
   const ops = leerOperacionesInversion_();
   const posiciones = calcularPosiciones_(ops, false);
-  const tickers = Object.keys(posiciones).filter(function (t) { return posiciones[t].primeraCompra; });
+  const tickers = Object.keys(posiciones).filter(function (t) { return posiciones[t].primeraCompra && !esFondoSinBolsa_(t); });
   if (tickers.length === 0) return [];
   const sugeridos = [];
 
@@ -5687,15 +5688,31 @@ function api_ideasAcciones(a) {
 // HISTORIAL DE LA CARTERA (gráfico tipo Revolut)
 // ---------------------------------------------------------------
 
+/** Fondos que no cotizan en Yahoo: la app les pone su valor cuota. Pedirlos hacía esperar varios segundos cada vez */
+function esFondoSinBolsa_(t) {
+  return /^(IFACCIONESFMIV(SOLES)?|IFACCIONESSOLES(FMIV)?|IFACCIONESINTERFONDO(SOLES)?)$/.test(String(t).toUpperCase().replace(/[^A-Z]/g, ''));
+}
+
+/** Segundos que se guarda cada rango: los largos casi no cambian durante el día */
+var DURA_HISTORIAL_ = { '1D': 90, '1S': 600, '1M': 1800, '6M': 3600, '1A': 3600, '5A': 21600 };
+
+/** a.rango = uno solo; a.rangos = varios en una misma respuesta { rangos: { '1M': …, '1A': … } } */
 function api_historialPortafolio(a) {
-  const rango = RANGOS_YAHOO_[a.rango] ? a.rango : '1M';
+  if (!Array.isArray(a.rangos)) return historialPortafolio_(a.rango);
+  const pedidos = a.rangos.filter(function (r) { return RANGOS_YAHOO_[r]; }), out = {};
+  pedidos.forEach(function (r) { out[r] = historialPortafolio_(r); });
+  return { rangos: out };
+}
+
+function historialPortafolio_(cual) {
+  const rango = RANGOS_YAHOO_[cual] ? cual : '1M';
   const ops = leerOperacionesInversion_();
   const pos = calcularPosiciones_(ops, false);
-  const tickers = Object.keys(pos).filter(function (t) { return pos[t].cantidad > 0; });
+  const tickers = Object.keys(pos).filter(function (t) { return pos[t].cantidad > 0 && !esFondoSinBolsa_(t); });
   const tasa = obtenerUltimaTasaReferencial_();
   const cacheP = CacheService.getScriptCache();
   const cotH = leerCotizaciones_();
-  const firma = 'hp2_' + rango + '_' + tickers.slice().sort().join(',') + '_' + ops.length;
+  const firma = 'hp3_' + rango + '_' + tickers.slice().sort().join(',') + '_' + ops.length;
   try { const g = cacheP.get(firma); if (g) return JSON.parse(g); } catch (e) { /* sin caché */ }
   const hp = historialesParalelo_(tickers, rango);
   const series = hp.series, fallidos = hp.fallidos;
@@ -5730,7 +5747,7 @@ function api_historialPortafolio(a) {
   const ganancia = (p1[1] - p0[1]) - (p1[2] - p0[2]);
   const base = p0[1] > 0 ? p0[1] : Math.max(1, p1[2]);
   const salida = { rango: rango, puntos: puntos, spark: spark, cambioPct: ganancia / base * 100, ganancia: redondear_(ganancia), fallidos: fallidos };
-  if (!fallidos.length) { try { cacheP.put(firma, JSON.stringify(salida), rango === '1D' ? 90 : 600); } catch (e) { /* demasiado grande */ } }
+  try { cacheP.put(firma, JSON.stringify(salida), fallidos.length ? 90 : DURA_HISTORIAL_[rango]); } catch (e) { /* demasiado grande */ }
   return salida;
 }
 
@@ -5765,7 +5782,7 @@ function historialesParalelo_(tickers, rango) {
     if (puntos.length) {
       if (puntos.length > 220) { const paso = puntos.length / 220; puntos = puntos.filter(function (p, k) { return Math.floor(k % paso) === 0 || k === puntos.length - 1; }); }
       series[t] = puntos;
-      try { cache.put('hist_' + limpiarTicker_(t) + '_' + rango, JSON.stringify({ ticker: t, rango: rango, puntos: puntos, moneda: '', fuente: 'Yahoo' }), rango === '1D' ? 120 : 600); } catch (e) { /* sin caché */ }
+      try { cache.put('hist_' + limpiarTicker_(t) + '_' + rango, JSON.stringify({ ticker: t, rango: rango, puntos: puntos, moneda: '', fuente: 'Yahoo' }), DURA_HISTORIAL_[rango]); } catch (e) { /* sin caché */ }
     } else {
       try { series[t] = historialAccion_(t, rango).puntos; } catch (e) { fallidos.push({ ticker: t, error: e.message }); }
     }
@@ -6191,7 +6208,7 @@ function mapaPersonas_() {
 /** Devuelve el nombre ya existente (misma persona) o agrega uno nuevo. Nunca duplica perfiles */
 function canonPersona_(nombre) {
   const n = String(nombre || '').trim().replace(/\s+/g, ' ');
-  if (!n) throw new Error('Escribe para quién fue la compra.');
+  if (!n) throw new Error('Escribe el nombre de la persona.');
   const m = mapaPersonas_();
   if (m[normNombre_(n)]) return m[normNombre_(n)];
   hojaPersonas_().appendRow([n]);
@@ -6372,6 +6389,24 @@ function api_renombrarPersona(a) {
     if (!Object.keys(mapaPersonas_()).some(function (k) { return k === normNombre_(destino); })) hp.appendRow([destino]);
     return destino;
   });
+}
+
+/** Todo lo de una persona: cada deuda (abierta o pagada) con sus pagos. Lo usan el detalle y el PDF para compartir */
+function api_deudaPersona(a) {
+  const quien = normNombre_(a.persona), pagos = {};
+  leerMovimientos_().forEach(function (m) {
+    const ref = String(m.notas || '').match(/Ref\. PrestamoOtorgado #([0-9A-Za-z-]+)/);
+    if (!ref || !(m.monto > 0) || (m.tipo !== 'Transferencia' && !esIngreso_(m.tipo))) return;
+    (pagos[ref[1]] = pagos[ref[1]] || []).push({ id: m.id, fecha: fechaISO_(m.fecha), monto: m.monto, interes: esIngreso_(m.tipo) });
+  });
+  const deudas = api_prestamos().otorgados.filter(function (p) { return normNombre_(p.deudor) === quien; });
+  deudas.forEach(function (p) {
+    p.pagos = (pagos[String(p.id)] || []).sort(function (x, y) { return x.fecha < y.fecha ? -1 : 1; });
+    const capital = p.pagos.reduce(function (s, x) { return s + (x.interes ? 0 : x.monto); }, 0);
+    p.sinPago = Math.max(0, redondear_(p.monto - p.saldo - capital));   // se cerró o bajó sin que entrara dinero
+  });
+  deudas.sort(function (x, y) { return x.inicio < y.inicio ? -1 : x.inicio > y.inicio ? 1 : numero_(x.id) - numero_(y.id); });
+  return { nombre: deudas.length ? deudas[deudas.length - 1].deudor : String(a.persona || ''), deudas: deudas };
 }
 
 /** Historial de pagos de un préstamo otorgado (devoluciones e intereses ya registrados) */
@@ -7680,6 +7715,227 @@ function api_perfil(a) {
   } catch (e) { sal.error = e.message; }
   ANA_ = null;
   return sal;
+}
+
+// ---------------------------------------------------------------
+// PSICOLOGÍA DEL DINERO: lo que dices (cuestionario) y lo que haces (movimientos)
+// Orientativo: no es una prueba validada ni un diagnóstico.
+// ---------------------------------------------------------------
+
+/** Cada tema: nombre, dos frases (1 = nada de acuerdo, 5 = muy de acuerdo) y qué puede significar salir alto o bajo */
+var PSICO_TEMAS_ = [
+  { id: 'evitacion', n: 'Evitar el tema', p: ['Prefiero no mirar mis cuentas cuando sospecho que van mal.', 'Siento algo de culpa cuando tengo más dinero que la gente que quiero.'],
+    alto: 'El dinero te genera incomodidad y a veces la salida es no mirarlo. Eso calma hoy, pero deja que los problemas pequeños crezcan.', bajo: 'Puedes mirar tus números aunque no te gusten. Es la base para corregir a tiempo.' },
+  { id: 'solucion', n: 'El dinero como solución', p: ['Si ganara bastante más, casi todos mis problemas se arreglarían.', 'Por más que junte, siento que todavía no es suficiente.'],
+    alto: 'Tiendes a poner en el dinero la solución de cosas que quizá no dependen de él. La meta se mueve cada vez que la alcanzas.', bajo: 'Separas bien lo que el dinero resuelve de lo que no.' },
+  { id: 'estatus', n: 'Dinero y mirada de los demás', p: ['Me importa que se note que me va bien.', 'Alguna vez compré algo pensando en lo que dirían los demás.'],
+    alto: 'La opinión de otros pesa en algunas compras. Suelen ser las que menos se disfrutan después.', bajo: 'Compras más para ti que para mostrar.' },
+  { id: 'vigilancia', n: 'Cuidado al gastar', p: ['Antes de pagar algo reviso si de verdad lo necesito.', 'Me incomoda gastar aunque sepa que puedo.'],
+    alto: 'Vigilas cada gasto. Te protege, aunque llevado al extremo también te quita disfrutar lo que ya puedes pagar.', bajo: 'Gastas con soltura. Funciona mientras tengas un límite que no dependa de tu ánimo.' },
+  { id: 'impulso', n: 'Compras por impulso', p: ['Compro cosas que no tenía pensadas cuando las veo.', 'Cuando tuve un mal día, comprarme algo me levanta el ánimo.'],
+    alto: 'Parte de tus compras responde a cómo te sientes o a lo que tienes delante. El alivio es real, pero dura poco.', bajo: 'Lo que ves o lo que sientes no suele decidir tus compras.' },
+  { id: 'futuro', n: 'Pensar en tu yo del futuro', p: ['Puedo dejar un gusto de hoy por algo mejor dentro de un año.', 'Tengo claro para qué estoy ahorrando.'],
+    alto: 'Sientes el futuro como algo tuyo. Eso hace que ahorrar cueste menos.', bajo: 'El futuro se siente lejano y el presente gana. Ayuda ponerle nombre y fecha a lo que quieres.' },
+  { id: 'ansiedad', n: 'Preocupación por el dinero', p: ['Pienso en dinero aunque no haya nada urgente que resolver.', 'Un gasto inesperado me quita la tranquilidad por varios días.'],
+    alto: 'El dinero ocupa bastante espacio en tu cabeza, incluso cuando no hay nada que resolver.', bajo: 'El dinero no te roba tranquilidad en el día a día.' },
+  { id: 'perdida', n: 'Miedo a perder', p: ['Si una inversión baja 20 %, lo primero que quiero es vender.', 'Me duele más perder S/ 100 de lo que me alegra ganar S/ 100.'],
+    alto: 'Una pérdida te pesa mucho más que una ganancia del mismo tamaño. Le pasa a la mayoría, y empuja a vender en el peor momento o a no invertir.', bajo: 'Toleras ver números en rojo. Cuida que eso no te lleve a arriesgar de más.' },
+  { id: 'limites', n: 'Dificultad para poner límites', p: ['Me cuesta decir que no cuando me piden dinero.', 'Me incomoda cobrar lo que me deben.'],
+    alto: 'Te cuesta negar un préstamo o recordarlo. Tu dinero termina cuidando la relación, y tú cargas con la incomodidad.', bajo: 'Puedes decir que no o cobrar sin sentir que dañas la relación.' }
+];
+
+function psicoLeer_(clave, vacio) {
+  try { const t = getAjuste_('psico.' + clave, ''); return t ? JSON.parse(String(t)) : vacio; } catch (e) { return vacio; }
+}
+
+function psicoResultados_(test) {
+  if (!test || !Array.isArray(test.r) || test.r.length !== PSICO_TEMAS_.length * 2) return [];
+  return PSICO_TEMAS_.map(function (t, i) {
+    const v = Math.round(((numero_(test.r[i * 2]) + numero_(test.r[i * 2 + 1])) / 2 - 1) / 4 * 100);
+    const nivel = v >= 63 ? 'alto' : v <= 37 ? 'bajo' : 'medio';
+    return { id: t.id, nombre: t.n, puntaje: v, nivel: nivel, texto: nivel === 'medio' ? 'Depende de la situación: no es un rasgo marcado en ti.' : t[nivel] };
+  });
+}
+
+/** Lo que muestran los movimientos de los últimos 6 meses completos y el actual (por fecha de compra, no de cobro) */
+function psicoDatos_() {
+  const o = indicadoresPerfil_(), hoy = new Date(), tasa = anaBase_().tasa;
+  const desde = anaInicioMes_(hoy, -6), fijos = {};
+  let anualFijo = 0, nFijos = 0;
+  recurrentes_().forEach(function (x) { fijos[anaNorm_(x.pago)] = 1; anualFijo += x.promedioMensual * 12; nFijos++; });
+  const semanas = {}, hace12 = new Date(hoy.getTime() - 84 * 86400000);
+  const compras = [], porCat = {};
+  let totalPropio = 0;
+  leerMovimientos_().forEach(function (m) {
+    if (!m.fecha || m.fecha > hoy) return;
+    if (m.fecha >= hace12) semanas[Math.floor((hoy - m.fecha) / 604800000)] = 1;
+    if (m.fecha < desde || !esGastoPropio_(m) || m.tipo === 'Gasto Inversion') return;
+    const pen = convertirAPEN_(m.monto, m.moneda, tasa), cat = String(m.categoria || 'Sin categoría');
+    porCat[cat] = (porCat[cat] || 0) + pen; totalPropio += pen;
+    if (m.tipo === 'Gasto Fijo' || /impuesto|financier|interes/.test(anaNorm_(cat)) || /Cuotas #\w+ \((?!1\/)/.test(String(m.notas || '')) || fijos[anaNorm_(m.descripcion) || anaNorm_(cat + ' ' + (m.subcategoria || ''))]) return;
+    compras.push({ id: m.id, f: m.fecha, pen: pen, monto: m.monto, moneda: m.moneda, desc: String(m.descripcion || cat), cat: cat });
+  });
+  const total = anaSuma_(compras);
+  const d = { base: o, compras: compras, total: total, totalPropio: totalPropio, anualFijo: anualFijo, nFijos: nFijos, semanasConRegistro: Object.keys(semanas).filter(function (k) { return Number(k) < 12; }).length };
+  d.categorias = Object.keys(porCat).sort(function (a, b) { return porCat[b] - porCat[a]; }).map(function (c) { return { cat: c, total: anaN_(porCat[c]), pct: totalPropio > 0 ? anaN_(porCat[c] / totalPropio * 100) : 0 }; });
+
+  const dias = {}; compras.forEach(function (x) { const k = anaIso_(x.f), y = dias[k] || (dias[k] = { n: 0, pen: 0 }); y.n++; y.pen += x.pen; });
+  const racimos = Object.keys(dias).filter(function (k) { return dias[k].n >= 3; });
+  d.racimos = { dias: racimos.length, pct: total > 0 ? racimos.reduce(function (s, k) { return s + dias[k].pen; }, 0) / total * 100 : 0 };
+  const orden = compras.slice().sort(function (a, b) { return b.pen - a.pen; });
+  d.top5 = total > 0 && compras.length >= 20 ? anaSuma_(orden.slice(0, 5)) / total * 100 : null;
+  let sin = 0, racha = 0, mejor = 0;
+  for (let k = 1; k <= 90; k++) { if (dias[anaIso_(new Date(hoy.getFullYear(), hoy.getMonth(), hoy.getDate() - k))]) racha = 0; else { sin++; racha++; mejor = Math.max(mejor, racha); } }
+  d.sinGasto = { dias: sin, racha: mejor };
+
+  // se compara la compra mediana: un solo gasto grande no cambia el resultado
+  const noventa = new Date(hoy.getTime() - 120 * 86400000);
+  const conHora = compras.filter(function (x) { return x.f >= noventa && (x.f.getHours() || x.f.getMinutes()); });
+  if (conHora.length >= 40) d.noche = { n: conHora.length, pct: conHora.filter(function (x) { const h = x.f.getHours(); return h >= 21 || h < 5; }).length / conHora.length * 100 };
+  let nf = 0, ns = 0, gf = 0, gs = 0;
+  for (let f = new Date(desde); f <= hoy; f.setDate(f.getDate() + 1)) { const y = dias[anaIso_(f)], fin = f.getDay() === 0 || f.getDay() === 6; if (fin) { nf++; gf += y ? y.n : 0; } else { ns++; gs += y ? y.n : 0; } }
+  if (compras.length >= 30 && gs > 0) d.finde = (gf / nf) / (gs / ns);
+
+  const m6 = anaPorMes_(7).filter(function (x) { return !x.parcial; });
+  const med = function (l, k) { const v = l.map(function (x) { return x[k]; }).sort(function (a, b) { return a - b; }); return v[1]; };
+  if (m6.length === 6 && m6.every(function (x) { return x.ingresos > 0 && x.gastos > 0; })) {
+    const a = m6.slice(0, 3), b = m6.slice(3);
+    d.estilo = { ingresoAntes: med(a, 'ingresos'), ingresoAhora: med(b, 'ingresos'), gastoAntes: med(a, 'gastos'), gastoAhora: med(b, 'gastos') };
+  }
+  let liquido = 0; obtenerCuentasActivas_().forEach(function (c) { if (c.tipo !== 'Inversion') liquido += convertirAPEN_(c.saldo, c.moneda, tasa); });
+  const gMes = o.mensual ? anaMedia_(o.mensual.map(function (x) { return x.gastos; })) : 0;
+  const ahorroMes = o.mensual ? anaMedia_(o.mensual.map(function (x) { return x.ahorro; })) : 0;
+  if (gMes > 0) d.libertad = { dias: Math.round(liquido / (gMes / 30.4)), diasPorMes: Math.round(ahorroMes / (gMes / 30.4)), gastoDiario: anaN_(gMes / 30.4), ahorroMensual: anaN_(ahorroMes) };
+  const po = leerHoja_('PrestamosOtorgados'), gente = {};
+  let cobrar = 0, viejo = 0;
+  for (let i = 1; i < po.length; i++) {
+    if (po[i][0] === '' || String(po[i][9]).trim() === 'Pagado' || !(numero_(po[i][10]) > 0)) continue;
+    cobrar += convertirAPEN_(numero_(po[i][10]), String(po[i][2]), tasa); gente[normNombre_(po[i][1])] = 1;
+    const f = fecha_(po[i][7]); if (f) viejo = Math.max(viejo, Math.floor((hoy - f) / 86400000));
+  }
+  d.prestado = { total: anaN_(cobrar), personas: Object.keys(gente).length, dias: viejo, pct: liquido + cobrar > 0 ? cobrar / (liquido + cobrar) * 100 : 0 };
+  return d;
+}
+
+/** Patrones con nombre: qué se ve, qué idea de la psicología o la economía lo explica y cómo ponerlo a prueba */
+function psicoPatrones_(d) {
+  const l = [], p0 = function (n) { return Math.round(n) + ' %'; }, s = function (n) { return formatoMonto_(n, 'PEN'); };
+  const add = function (id, titulo, obs, concepto, idea, prueba) { l.push({ id: id, titulo: titulo, obs: obs, concepto: concepto, idea: idea, prueba: prueba }); };
+  if (d.estilo) {
+    const e = d.estilo, di = e.ingresoAhora - e.ingresoAntes, dg = e.gastoAhora - e.gastoAntes;
+    const cifras = 'En un mes típico de los últimos tres ingresaron ' + s(e.ingresoAhora) + ' (antes ' + s(e.ingresoAntes) + ') y gastaste ' + s(e.gastoAhora) + ' (antes ' + s(e.gastoAntes) + ').';
+    if (di > e.ingresoAntes * 0.1 && dg > di * 0.5) add('estilo', 'Tu nivel de vida sube con tus ingresos', cifras, 'Adaptación hedónica', 'Nos acostumbramos rápido a lo nuevo: lo que ayer era un gusto hoy parece normal, y gastar más deja de sentirse como mejora.', 'La próxima vez que ganes más, separa la mitad de la diferencia el mismo día en que llega.');
+    else if (di < 0 && dg > e.gastoAntes * 0.1) add('estilo', 'Tu gasto subió aunque ingresó menos', cifras, 'Efecto trinquete', 'Subir el nivel de vida es fácil y bajarlo cuesta: el gasto se queda con la forma de tus mejores meses.', 'Elige un solo gasto que subió y vuelve por un mes a cómo lo hacías antes.');
+    else if (di > e.ingresoAntes * 0.1) add('estilo', 'Ganas más sin gastar igual de rápido', cifras, 'Resistir la adaptación hedónica', 'Tu gasto no está siguiendo a tus ingresos al mismo ritmo. Es el momento en que más se construye patrimonio.', 'Decide ahora a dónde va esa diferencia, antes de que encuentre destino por su cuenta.');
+  }
+  if (d.racimos.dias >= 4 && d.racimos.pct >= 25) add('racimos', 'Cuando empiezas a comprar, sigues', 'En ' + d.racimos.dias + ' días hiciste tres compras o más, y ahí se fue el ' + p0(d.racimos.pct) + ' de tu gasto variable.', 'Impulso de compra', 'La primera compra es la que más se piensa. Después de ella, decir que sí cuesta menos.', 'En la segunda compra del día, espera diez minutos antes de pagar.');
+  if (d.top5 !== null && d.top5 >= 35) add('grandes', 'Pocas decisiones mueven casi todo', 'Tus cinco compras más grandes suman el ' + p0(d.top5) + ' de tu gasto variable de estos meses.', 'Contabilidad mental', 'Solemos vigilar lo pequeño y ser flexibles con lo grande, porque S/ 50 parecen poco al lado de S/ 1000.', 'Pon tu atención ahí: toda compra que pase un monto que tú elijas espera tres días.');
+  if (d.noche && d.noche.pct >= 25) add('noche', 'Registras muchas compras de noche', 'El ' + p0(d.noche.pct) + ' de tus compras con hora quedó entre las 9 p. m. y las 5 a. m. (' + d.noche.n + ' compras revisadas). Puede ser la hora en que las anotas.', 'Cansancio al decidir', 'Al final del día solemos decidir con menos paciencia y más ganas de recompensa.', 'Durante una semana, deja en el carrito lo que quieras comprar de noche y decídelo en la mañana.');
+  if (d.finde && d.finde >= 1.4) add('finde', 'El fin de semana compras más', 'Haces ' + anaN_(d.finde) + ' veces más compras por día en sábado y domingo que entre semana.', 'Licencia para gastar', 'Después de portarnos bien varios días sentimos que nos ganamos el permiso.', 'Decide el viernes cuánto quieres gastar el fin de semana y sepáralo.');
+  if (d.nFijos >= 3) add('fijos', 'Hay decisiones que tomaste una vez y sigues pagando', d.nFijos + ' pagos que se repiten suman cerca de ' + s(d.anualFijo) + ' al año.', 'Inercia', 'Lo que se cobra solo casi no duele, así que rara vez volvemos a decidir si lo queremos.', 'Pregúntate con cada uno: si hoy no lo tuviera, ¿lo contrataría?');
+  if (d.prestado.personas && d.prestado.pct >= 10) add('prestado', 'Una parte de tu dinero está en manos de otros', 'Te deben ' + s(d.prestado.total) + ' entre ' + d.prestado.personas + (d.prestado.personas === 1 ? ' persona' : ' personas') + ': el ' + p0(d.prestado.pct) + ' de lo que tendrías disponible. La deuda más antigua tiene ' + d.prestado.dias + ' días.', 'Reciprocidad', 'Prestar cuida la relación, pero sin fecha acordada quien prestó suele cargar con la incomodidad de recordarlo.', 'Acuerda una fecha con cada persona. Compartirle el detalle de la deuda evita una conversación difícil.');
+  if (d.sinGasto.dias >= 30) add('sin', 'Sabes pasar días sin comprar', 'En los últimos 90 días hubo ' + d.sinGasto.dias + ' sin compras variables registradas; la racha más larga fue de ' + d.sinGasto.racha + '.', 'Autocontrol por hábito', 'Quien gasta poco por costumbre no necesita fuerza de voluntad cada vez.', 'Fíjate qué tienen en común esos días y repítelo a propósito.');
+  return l;
+}
+
+/** Cruza el cuestionario con los movimientos. igual = true si apuntan a lo mismo */
+function psicoContrastes_(res, d) {
+  if (!res.length) return [];
+  const r = {}, l = [], o = d.base; res.forEach(function (x) { r[x.id] = x.nivel; });
+  const add = function (igual, titulo, texto) { l.push({ igual: igual, titulo: titulo, texto: texto }); };
+  const ah = o.tasaAhorro, liq = o.mesesLiquidez, inv = o.pctInvertido;
+  if (ah !== null && ah !== undefined) {
+    if (r.futuro === 'alto') add(ah >= 10, ah >= 10 ? 'Piensas en el futuro y se nota' : 'Piensas en el futuro, pero todavía no llega a tus cuentas', 'Conservas el ' + Math.round(ah) + ' % de lo que ingresa.' + (ah >= 10 ? '' : ' La intención está; falta que el ahorro salga primero y no de lo que sobra.'));
+    if (r.futuro === 'bajo') add(ah < 10, ah >= 10 ? 'Ahorras más de lo que tu respuesta sugiere' : 'El presente gana, también en tus cuentas', 'Conservas el ' + Math.round(ah) + ' % de lo que ingresa.' + (ah >= 10 ? ' Ya lo haces; te falta ponerle un para qué.' : ''));
+  }
+  if (liq !== null && liq !== undefined) {
+    if (r.ansiedad === 'alto') add(liq < 3, liq >= 3 ? 'Tu preocupación es mayor que tu riesgo inmediato' : 'Tu preocupación tiene una base real', 'Tu efectivo cubre ' + anaN_(liq) + ' meses de gastos.' + (liq >= 3 ? ' Más dinero quizá no te calme; saber qué harías en un mes malo, sí.' : ' Cada mes de colchón que sumes debería sentirse.'));
+    if (r.ansiedad === 'bajo' && liq < 2) add(false, 'Estás en calma con poco margen', 'Tu efectivo cubre ' + anaN_(liq) + ' meses de gastos. Que no preocupe no significa que alcance.');
+  }
+  const senales = [];
+  if (o.ratioPostCobro >= 1.5) senales.push('gastas más justo después de cobrar');
+  if (d.racimos.dias >= 4 && d.racimos.pct >= 25) senales.push('hay días con varias compras seguidas');
+  if (d.noche && d.noche.pct >= 25) senales.push('muchas compras quedan de noche');
+  if (r.impulso === 'alto') add(senales.length > 0, senales.length ? 'Reconoces tus impulsos y tus compras los muestran' : 'Te ves más impulsivo de lo que muestran tus compras', senales.length ? 'En tus movimientos: ' + senales.join('; ') + '.' : 'No aparece un patrón claro de compras por impulso. Quizá te juzgas con dureza, o esos gastos no los registras.');
+  if (r.impulso === 'bajo' && senales.length >= 2) add(false, 'Dices que no compras por impulso, pero hay señales', 'En tus movimientos: ' + senales.join('; ') + '. Puede tener otra explicación: revísalo tú.');
+  if (d.prestado.personas) {
+    if (r.limites === 'alto') add(true, 'Te cuesta poner límites y hay dinero esperando', 'Te deben el equivalente a ' + formatoMonto_(d.prestado.total, 'PEN') + ', con una deuda de hace ' + d.prestado.dias + ' días.');
+    if (r.limites === 'bajo' && d.prestado.dias > 90) add(false, 'Dices que cobrar no te incomoda, pero hay deudas antiguas', 'La más antigua tiene ' + d.prestado.dias + ' días.');
+  }
+  if (r.perdida === 'alto') add(inv < 20, inv < 20 ? 'El miedo a perder puede estar decidiendo por ti' : 'Inviertes a pesar del miedo a perder', 'Tienes invertido el ' + Math.round(inv) + ' % de tu dinero.' + (inv < 20 ? ' El efectivo no baja de número, pero pierde valor con la inflación.' : ' Conviene decidir antes, en frío, qué harías si baja.'));
+  if (r.evitacion === 'alto' && d.semanasConRegistro >= 9) add(false, 'Dices que evitas el tema, pero lo miras seguido', 'Registraste movimientos en ' + d.semanasConRegistro + ' de las últimas 12 semanas. Evitar no es lo que estás haciendo.');
+  if (r.vigilancia === 'alto' && ah >= 20 && liq >= 6) add(true, 'Tu cuidado ya dio resultado', 'Ahorras el ' + Math.round(ah) + ' % y tienes ' + anaN_(liq) + ' meses cubiertos. Puedes darte gustos sin culpa: elige cuáles.');
+  return l;
+}
+
+function psicoOpiniones_(d) {
+  const op = psicoLeer_('opiniones', []), sal = { total: op.length, si: 0, mas: 0, no: 0, pctNo: 0, categoria: '' }, cat = {};
+  let pen = 0, penNo = 0;
+  op.forEach(function (x) { sal[x.v] = (sal[x.v] || 0) + 1; pen += x.p; if (x.v === 'no') { penNo += x.p; cat[x.c] = (cat[x.c] || 0) + x.p; } });
+  sal.pctNo = pen > 0 ? Math.round(penNo / pen * 100) : 0;
+  sal.categoria = Object.keys(cat).sort(function (a, b) { return cat[b] - cat[a]; })[0] || '';
+  const vistos = {}; op.forEach(function (x) { vistos[String(x.id)] = 1; });
+  const hace = new Date(Date.now() - 90 * 86400000), ayer = new Date(Date.now() - 3 * 86400000);
+  sal.porRevisar = d.compras.filter(function (x) { return x.f >= hace && x.f <= ayer && !vistos[String(x.id)]; }).sort(function (a, b) { return b.pen - a.pen; }).slice(0, 8)
+    .map(function (x) { return { id: x.id, desc: x.desc, cat: x.cat, fecha: anaIso_(x.f), monto: x.monto, moneda: x.moneda }; });
+  return sal;
+}
+
+function api_psicologia() {
+  ANA_ = null;
+  try {
+    const d = psicoDatos_(), test = psicoLeer_('test', null), res = psicoResultados_(test), valores = psicoLeer_('valores', []);
+    return {
+      preguntas: PSICO_TEMAS_.reduce(function (l, t) { return l.concat(t.p); }, []), respuestas: res.length ? test.r : [], respondido: res.length ? test.f : '',
+      resultados: res, contrastes: psicoContrastes_(res, d), patrones: psicoPatrones_(d), libertad: d.libertad || null,
+      categorias: d.categorias.slice(0, 15), valores: valores, opiniones: psicoOpiniones_(d), espera: psicoLeer_('espera', [])
+    };
+  } finally { ANA_ = null; }
+}
+
+/** Resumen para la IA: sin nombres de personas ni descripciones de compras */
+function psicoParaIA_() {
+  const x = api_psicologia();
+  return {
+    cuestionario: x.resultados.map(function (r) { return { tema: r.nombre, nivel: r.nivel, puntaje: r.puntaje }; }),
+    contrastes: x.contrastes.map(function (c) { return { coincide: c.igual, titulo: c.titulo, dato: c.texto }; }),
+    patrones: x.patrones.map(function (p) { return { titulo: p.titulo, dato: p.obs, concepto: p.concepto }; }),
+    valoraMas: x.valores, gastoPorCategoria: x.categorias.slice(0, 8), diasCubiertos: x.libertad,
+    comprasRevisadas: x.opiniones.total ? { total: x.opiniones.total, valieron: x.opiniones.si, noValieron: x.opiniones.no, porcentajeDelMontoQueNoValio: x.opiniones.pctNo } : null
+  };
+}
+
+/** a = { test:[18 respuestas] } | { valores:[categorías] } | { opinion:{id,v} } | { nuevaEspera:{nombre,monto,moneda,dias} } | { espera:{id,estado} } */
+function api_guardarPsicologia(a) {
+  return conLock_(function () {
+    const poner = function (k, v) { setAjuste_('psico.' + k, JSON.stringify(v)); };
+    if (a.test) {
+      const r = a.test.map(function (x) { return Math.round(numero_(x)); });
+      if (r.length !== PSICO_TEMAS_.length * 2 || r.some(function (x) { return !(x >= 1 && x <= 5); })) throw new Error('Responde todas las frases.');
+      poner('test', { r: r, f: fechaISO_(new Date()) });
+    }
+    if (a.valores) poner('valores', a.valores.slice(0, 3).map(function (x) { return String(x).substring(0, 60); }));
+    if (a.opinion) {
+      if (['si', 'mas', 'no'].indexOf(a.opinion.v) === -1) throw new Error('Respuesta no válida.');
+      const m = leerMovimientos_().filter(function (x) { return String(x.id) === String(a.opinion.id); })[0];
+      if (!m) throw new Error('Ese movimiento ya no existe.');
+      const l = psicoLeer_('opiniones', []).filter(function (x) { return String(x.id) !== String(m.id); });
+      l.push({ id: m.id, v: a.opinion.v, c: String(m.categoria || ''), p: redondear_(convertirAPEN_(m.monto, m.moneda, obtenerUltimaTasaReferencial_())) });
+      poner('opiniones', l.slice(-200));
+    }
+    if (a.nuevaEspera) {
+      const e = a.nuevaEspera, l = psicoLeer_('espera', []), nombre = String(e.nombre || '').trim().substring(0, 80);
+      if (!nombre) throw new Error('Escribe qué quieres comprar.');
+      const dias = [1, 7, 30].indexOf(numero_(e.dias)) !== -1 ? numero_(e.dias) : 7;
+      l.push({ id: Date.now().toString(36), n: nombre, m: validarMonto_(e.monto), mo: validarMoneda_(e.moneda), f: fechaISO_(new Date()), h: fechaISO_(new Date(Date.now() + dias * 86400000)), e: 'espera' });
+      poner('espera', l.slice(-60));
+    }
+    if (a.espera) {
+      if (['compre', 'deje'].indexOf(a.espera.estado) === -1) throw new Error('Respuesta no válida.');
+      poner('espera', psicoLeer_('espera', []).map(function (x) { return x.id === a.espera.id ? Object.assign({}, x, { e: a.espera.estado }) : x; }));
+    }
+    return true;
+  });
 }
 
 /* ==== 28_ExportarLocal.gs ==== */
